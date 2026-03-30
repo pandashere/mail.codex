@@ -53,8 +53,33 @@ def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.smtp_user == "smtp-user"
     assert config.smtp_password == "smtp-pass"
     assert config.smtp_from == "bot@example.com"
-    assert config.allowed_senders == {"a@example.com", "b@example.com", "c@example.com"}
+    assert config.allowed_senders == frozenset(
+        {"a@example.com", "b@example.com", "c@example.com"}
+    )
+    assert isinstance(config.allowed_senders, frozenset)
     assert config.subject_prefix == "[mail]"
     assert config.poll_interval_seconds == 45
     assert config.interrupt_grace_seconds == 7.5
     assert config.interrupt_hard_stop_seconds == 3.25
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value"),
+    [
+        ("MAIL_CONTROLLER_IMAP_PORT", "not-an-int"),
+        ("MAIL_CONTROLLER_SMTP_PORT", "not-an-int"),
+        ("MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "not-an-int"),
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "not-a-float"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "not-a-float"),
+    ],
+)
+def test_load_config_invalid_numeric_values_raise_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv(env_name, env_value)
+
+    with pytest.raises(ConfigError, match=env_name):
+        load_config()
