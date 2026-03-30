@@ -36,13 +36,13 @@ def _require_boolean(payload: dict, field_name: str) -> bool:
     return value
 
 
-def _require_string_list(payload: dict, field_name: str) -> tuple[str, ...]:
+def _require_string_list(payload: dict, field_name: str) -> list[str]:
     value = payload[field_name]
     if not isinstance(value, list):
         raise ValueError(f"{field_name} must be a list of strings")
     if not all(isinstance(item, str) for item in value):
         raise ValueError(f"{field_name} must contain only strings")
-    return tuple(value)
+    return list(value)
 
 
 @dataclass(frozen=True)
@@ -55,8 +55,8 @@ class FinalReport:
     current_session: str
     cwd: str
     last_known_action: str
-    artifacts_or_changes: tuple[str, ...]
-    next_recommended_action: tuple[str, ...]
+    artifacts_or_changes: list[str]
+    next_recommended_action: list[str]
     needs_attention: bool
 
     @classmethod

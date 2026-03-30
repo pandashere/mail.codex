@@ -54,12 +54,12 @@ def test_final_report_from_dict_creates_dataclass() -> None:
         current_session="abc123",
         cwd="/tmp/project",
         last_known_action="implemented files",
-        artifacts_or_changes=("file1", "file2"),
-        next_recommended_action=("run tests",),
+        artifacts_or_changes=["file1", "file2"],
+        next_recommended_action=["run tests"],
         needs_attention=False,
     )
-    assert isinstance(report.artifacts_or_changes, tuple)
-    assert isinstance(report.next_recommended_action, tuple)
+    assert isinstance(report.artifacts_or_changes, list)
+    assert isinstance(report.next_recommended_action, list)
 
 
 @pytest.mark.parametrize(
@@ -155,8 +155,8 @@ def test_final_report_from_dict_copies_array_inputs() -> None:
     payload["artifacts_or_changes"].append("later-change")
     payload["next_recommended_action"].append("later-change")
 
-    assert report.artifacts_or_changes == ("file1", "file2")
-    assert report.next_recommended_action == ("run tests",)
+    assert report.artifacts_or_changes == ["file1", "file2"]
+    assert report.next_recommended_action == ["run tests"]
 
 
 def test_final_report_schema_required_fields_and_enums() -> None:
