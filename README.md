@@ -8,7 +8,7 @@ A tiny CLI shim that will eventually orchestrate email-driven tasks inside Codex
 2. Create the virtual environment and activate it:
 
 ```bash
-python -m virtualenv .venv
+python -m venv .venv
 source .venv/bin/activate
 ```
 
@@ -24,10 +24,10 @@ pip install -e '.[dev]'
 The smoke test verifies that the CLI exposes the required subcommands:
 
 ```bash
-PYTHONPATH=src pytest tests/test_cli_smoke.py -q
+pytest tests/test_cli_smoke.py -q
 ```
 
-Once the package is installed in editable mode the `PYTHONPATH` hack is unnecessary (the project config already adds `src` for pytest), so the command becomes the same as shown above.
+After installing in editable mode or running `pip install -e .[dev]`, simply rerun the same command inside the activated `.venv`.
 
 ## CLI usage
 
