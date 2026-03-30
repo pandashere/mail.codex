@@ -451,6 +451,8 @@ class Store:
 
     # --- Executions ---
     def create_execution(self, command_id: str, session_id: str, *, state: str = "running") -> Execution:
+        self.get_command(command_id)
+        self.get_session(session_id)
         execution_id = self._new_id()
         now = self._now()
         with self._connect() as conn:
@@ -647,12 +649,7 @@ class Store:
                         (execution_id,),
                     ).fetchone()
                     if execution_row is None:
-                        if not command_is_explicit:
-                            command_id = None
-                        if not session_is_explicit:
-                            session_id = None
-                        if not task_is_explicit:
-                            task_id = None
+                        raise ValueError(f"unknown execution: {execution_id}")
                     else:
                         derived_command_id = execution_row["command_id"]
                         derived_session_id = execution_row["session_id"]

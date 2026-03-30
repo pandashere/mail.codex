@@ -27,7 +27,11 @@ def test_store_tracks_current_task_latest_session_and_archived_sessions(tmp_path
 def test_force_handoff_does_not_leave_phantom_lock(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()
-    store.set_lock_state(active_execution_id="exec-1", lock_state="handoff")
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command("mail", "ops@example.com", "req-handoff", "msg-handoff", {"cmd": "run"})
+    execution = store.create_execution(command.command_id, session.session_id)
+    store.set_lock_state(active_execution_id=execution.execution_id, lock_state="handoff")
     store.clear_lock()
     assert store.get_runtime_lock().lock_state == "idle"
 
@@ -51,7 +55,7 @@ def test_set_lock_state_clears_stale_ids_when_execution_is_cleared(tmp_path: Pat
     assert lock.lock_state == "handoff"
 
 
-def test_set_lock_state_clears_stale_ids_for_unknown_replacement_execution(tmp_path: Path):
+def test_set_lock_state_raises_for_unknown_replacement_execution(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()
     store.create_task("task-a", "/tmp/task-a")
@@ -60,14 +64,15 @@ def test_set_lock_state_clears_stale_ids_for_unknown_replacement_execution(tmp_p
     execution = store.create_execution(command.command_id, session.session_id)
 
     store.transfer_lock_to(execution.execution_id, lock_state="running")
-    store.set_lock_state(active_execution_id="exec-missing", lock_state="lost")
+    with pytest.raises(ValueError, match="unknown execution"):
+        store.set_lock_state(active_execution_id="exec-missing", lock_state="lost")
 
     lock = store.get_runtime_lock()
-    assert lock.active_execution_id == "exec-missing"
-    assert lock.active_command_id is None
-    assert lock.active_session_id is None
-    assert lock.active_task_id is None
-    assert lock.lock_state == "lost"
+    assert lock.active_execution_id == execution.execution_id
+    assert lock.active_command_id == command.command_id
+    assert lock.active_session_id == session.session_id
+    assert lock.active_task_id == session.task_id
+    assert lock.lock_state == "running"
 
 
 def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: Path):
@@ -234,3 +239,22 @@ def test_bind_process_identity_raises_for_unknown_execution(tmp_path: Path):
 
     with pytest.raises(ValueError, match="unknown execution"):
         store.bind_process_identity("execution-missing", 123, 123)
+
+
+def test_create_execution_raises_for_unknown_command(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    with pytest.raises(ValueError, match="unknown command"):
+        store.create_execution("command-missing", session.session_id)
+
+
+def test_create_execution_raises_for_unknown_session(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    command = store.record_command("mail", "ops@example.com", "req-create-exec", "msg-create-exec", {"cmd": "run"})
+
+    with pytest.raises(ValueError, match="unknown session"):
+        store.create_execution(command.command_id, "session-missing")
