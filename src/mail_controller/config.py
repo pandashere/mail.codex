@@ -44,6 +44,15 @@ def _get_path_env(name: str) -> str | None:
     return value
 
 
+def _default_codex_skill_dir() -> Path:
+    codex_home_raw = os.getenv("CODEX_HOME")
+    if codex_home_raw and codex_home_raw.strip():
+        codex_home = Path(codex_home_raw.strip()).expanduser()
+    else:
+        codex_home = Path.home() / ".codex"
+    return codex_home / "skills"
+
+
 def _parse_int_env(
     name: str,
     default: str,
@@ -103,7 +112,7 @@ def load_config() -> Config:
     if codex_skill_dir_raw:
         codex_skill_dir = Path(codex_skill_dir_raw).expanduser()
     else:
-        codex_skill_dir = Path(os.path.expanduser("~/.codex/skills"))
+        codex_skill_dir = _default_codex_skill_dir()
 
     codex_bin = os.getenv("MAIL_CONTROLLER_CODEX_BIN", "codex").strip()
     if not codex_bin:

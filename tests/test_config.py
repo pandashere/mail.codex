@@ -125,6 +125,18 @@ def test_load_config_expands_user_for_codex_skill_dir_from_env(
     assert config.codex_skill_dir == tmp_path / "skills"
 
 
+def test_load_config_default_skill_dir_honors_codex_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex-custom"))
+    monkeypatch.delenv("MAIL_CONTROLLER_CODEX_SKILL_DIR", raising=False)
+
+    config = load_config()
+
+    assert config.codex_skill_dir == (tmp_path / ".codex-custom" / "skills")
+
+
 @pytest.mark.parametrize(
     ("env_name", "env_value"),
     [

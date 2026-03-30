@@ -186,6 +186,8 @@ def test_final_report_schema_required_fields_and_enums() -> None:
     assert {field.name for field in fields(FinalReport)} == set(
         FINAL_REPORT_REQUIRED_FIELDS
     )
+    assert set(schema["properties"]) == set(FINAL_REPORT_REQUIRED_FIELDS)
+    assert len(schema["properties"]) == len(FINAL_REPORT_REQUIRED_FIELDS)
     assert schema["additionalProperties"] is False
     for field_name, allowed_values in FINAL_REPORT_ENUMS.items():
         assert schema["properties"][field_name]["enum"] == list(allowed_values)
