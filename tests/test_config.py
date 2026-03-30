@@ -80,6 +80,29 @@ def test_load_config_uses_stable_absolute_defaults(
     assert config.state_db_path.is_absolute()
 
 
+def test_load_config_expands_user_for_codex_skill_dir_from_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MAIL_CONTROLLER_CODEX_SKILL_DIR", "~/skills")
+
+    config = load_config()
+
+    assert config.codex_skill_dir == tmp_path / "skills"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_config_rejects_blank_subject_prefix(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("MAIL_CONTROLLER_SUBJECT_PREFIX", value)
+
+    with pytest.raises(ConfigError, match="MAIL_CONTROLLER_SUBJECT_PREFIX"):
+        load_config()
+
+
 @pytest.mark.parametrize(
     ("env_name", "env_value"),
     [

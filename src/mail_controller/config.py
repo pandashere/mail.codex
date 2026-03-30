@@ -85,6 +85,9 @@ def load_config() -> Config:
     state_db_path = Path(
         os.getenv("MAIL_CONTROLLER_STATE_DB", str(runtime_dir / "state.db"))
     ).expanduser()
+    subject_prefix = os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]")
+    if not subject_prefix.strip():
+        raise ConfigError("MAIL_CONTROLLER_SUBJECT_PREFIX must not be blank")
 
     return Config(
         shared_secret=shared_secret,
@@ -96,7 +99,7 @@ def load_config() -> Config:
                 "MAIL_CONTROLLER_CODEX_SKILL_DIR",
                 os.path.expanduser("~/.codex/skills"),
             )
-        ),
+        ).expanduser(),
         imap_host=os.getenv("MAIL_CONTROLLER_IMAP_HOST", ""),
         imap_port=_parse_int_env("MAIL_CONTROLLER_IMAP_PORT", "993", minimum=1, maximum=65535),
         imap_user=os.getenv("MAIL_CONTROLLER_IMAP_USER", ""),
@@ -112,7 +115,7 @@ def load_config() -> Config:
             for item in os.getenv("MAIL_CONTROLLER_ALLOWED_SENDERS", "").split(",")
             if item.strip()
         ),
-        subject_prefix=os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]"),
+        subject_prefix=subject_prefix,
         poll_interval_seconds=_parse_int_env(
             "MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "30", minimum=1
         ),
