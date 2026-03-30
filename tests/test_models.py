@@ -165,6 +165,14 @@ def test_final_report_from_dict_copies_array_inputs() -> None:
     assert report.next_recommended_action == ["run tests"]
 
 
+def test_final_report_is_mutable_dataclass() -> None:
+    report = FinalReport.from_dict(_payload())
+
+    report.summary = "updated"
+
+    assert report.summary == "updated"
+
+
 def test_final_report_schema_required_fields_and_enums() -> None:
     schema_path = (
         Path(__file__).resolve().parents[1] / "schemas" / "final_report.schema.json"

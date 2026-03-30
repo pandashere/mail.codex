@@ -117,6 +117,29 @@ def test_load_config_expands_user_for_codex_skill_dir_from_env(
     assert config.codex_skill_dir == tmp_path / "skills"
 
 
+@pytest.mark.parametrize(
+    ("env_name", "env_value"),
+    [
+        ("MAIL_CONTROLLER_STATE_DB", ""),
+        ("MAIL_CONTROLLER_STATE_DB", "   "),
+        ("MAIL_CONTROLLER_RUNTIME_DIR", ""),
+        ("MAIL_CONTROLLER_RUNTIME_DIR", "   "),
+        ("MAIL_CONTROLLER_CODEX_SKILL_DIR", ""),
+        ("MAIL_CONTROLLER_CODEX_SKILL_DIR", "   "),
+    ],
+)
+def test_load_config_rejects_blank_path_env_values(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv(env_name, env_value)
+
+    with pytest.raises(ConfigError, match=env_name):
+        load_config()
+
+
 @pytest.mark.parametrize("value", ["", "   "])
 def test_load_config_rejects_blank_subject_prefix(
     monkeypatch: pytest.MonkeyPatch, value: str
@@ -177,6 +200,29 @@ def test_load_config_invalid_numeric_values_raise_config_error(
     ],
 )
 def test_load_config_invalid_numeric_ranges_raise_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv(env_name, env_value)
+
+    with pytest.raises(ConfigError, match=env_name):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value"),
+    [
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "nan"),
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "inf"),
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "-inf"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "nan"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "inf"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "-inf"),
+    ],
+)
+def test_load_config_rejects_non_finite_interrupt_timings(
     monkeypatch: pytest.MonkeyPatch,
     env_name: str,
     env_value: str,

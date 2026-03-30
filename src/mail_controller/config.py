@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 
@@ -33,6 +34,16 @@ class Config:
     interrupt_hard_stop_seconds: float
 
 
+def _get_path_env(name: str) -> str | None:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return None
+    value = raw_value.strip()
+    if not value:
+        raise ConfigError(f"{name} must not be blank")
+    return value
+
+
 def _parse_int_env(
     name: str,
     default: str,
@@ -63,6 +74,8 @@ def _parse_float_env(
         parsed = float(value)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a valid float") from exc
+    if not math.isfinite(parsed):
+        raise ConfigError(f"{name} must be a finite float")
     if minimum_exclusive is not None and parsed <= minimum_exclusive:
         raise ConfigError(f"{name} must be > {minimum_exclusive}")
     return parsed
@@ -74,15 +87,24 @@ def load_config() -> Config:
         raise ConfigError("MAIL_CONTROLLER_SHARED_SECRET is required")
     shared_secret = shared_secret.strip()
 
-    runtime_dir_raw = os.getenv("MAIL_CONTROLLER_RUNTIME_DIR")
+    runtime_dir_raw = _get_path_env("MAIL_CONTROLLER_RUNTIME_DIR")
     if runtime_dir_raw:
         runtime_dir = Path(runtime_dir_raw).expanduser()
     else:
         runtime_dir = Path.home() / ".mail-controller" / "runtime"
 
-    state_db_path = Path(
-        os.getenv("MAIL_CONTROLLER_STATE_DB", str(runtime_dir / "state.db"))
-    ).expanduser()
+    state_db_raw = _get_path_env("MAIL_CONTROLLER_STATE_DB")
+    if state_db_raw:
+        state_db_path = Path(state_db_raw).expanduser()
+    else:
+        state_db_path = runtime_dir / "state.db"
+
+    codex_skill_dir_raw = _get_path_env("MAIL_CONTROLLER_CODEX_SKILL_DIR")
+    if codex_skill_dir_raw:
+        codex_skill_dir = Path(codex_skill_dir_raw).expanduser()
+    else:
+        codex_skill_dir = Path(os.path.expanduser("~/.codex/skills"))
+
     subject_prefix = os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]").strip()
     if not subject_prefix.strip():
         raise ConfigError("MAIL_CONTROLLER_SUBJECT_PREFIX must not be blank")
@@ -92,12 +114,7 @@ def load_config() -> Config:
         state_db_path=state_db_path,
         runtime_dir=runtime_dir,
         codex_bin=os.getenv("MAIL_CONTROLLER_CODEX_BIN", "codex"),
-        codex_skill_dir=Path(
-            os.getenv(
-                "MAIL_CONTROLLER_CODEX_SKILL_DIR",
-                os.path.expanduser("~/.codex/skills"),
-            )
-        ).expanduser(),
+        codex_skill_dir=codex_skill_dir,
         imap_host=os.getenv("MAIL_CONTROLLER_IMAP_HOST", ""),
         imap_port=_parse_int_env("MAIL_CONTROLLER_IMAP_PORT", "993", minimum=1, maximum=65535),
         imap_user=os.getenv("MAIL_CONTROLLER_IMAP_USER", ""),

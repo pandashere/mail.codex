@@ -74,7 +74,7 @@ def _validate_enum(payload: dict, field_name: str) -> str:
     return value
 
 
-@dataclass(frozen=True)
+@dataclass
 class FinalReport:
     execution_status: str
     report_source: str
