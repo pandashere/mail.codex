@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     cwd TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     latest_session_id TEXT,
+    latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
     archived INTEGER NOT NULL DEFAULT 0
 );
 

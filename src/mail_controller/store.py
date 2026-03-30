@@ -19,6 +19,7 @@ class Task:
     cwd: str
     description: str
     latest_session_id: str | None
+    latest_session_is_explicit: bool
     archived: bool
 
 
@@ -112,6 +113,13 @@ class Store:
         schema = schema_path.read_text(encoding="utf-8")
         with self._connect() as conn:
             conn.executescript(schema)
+            task_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "latest_session_is_explicit" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN latest_session_is_explicit INTEGER NOT NULL DEFAULT 0"
+                )
             # Best-effort forward migration for older DBs: add report_attached_at if missing.
             cols = {
                 row["name"]
@@ -168,7 +176,7 @@ class Store:
 
     def get_task(self, name: str) -> Task:
         row = self._connect().execute(
-            "SELECT task_id, name, cwd, description, latest_session_id, archived "
+            "SELECT task_id, name, cwd, description, latest_session_id, latest_session_is_explicit, archived "
             "FROM tasks WHERE name = ?",
             (name,),
         ).fetchone()
@@ -180,12 +188,13 @@ class Store:
             cwd=row["cwd"],
             description=row["description"],
             latest_session_id=row["latest_session_id"],
+            latest_session_is_explicit=bool(row["latest_session_is_explicit"]),
             archived=bool(row["archived"]),
         )
 
     def _get_task_by_id(self, task_id: str) -> Task:
         row = self._connect().execute(
-            "SELECT task_id, name, cwd, description, latest_session_id, archived "
+            "SELECT task_id, name, cwd, description, latest_session_id, latest_session_is_explicit, archived "
             "FROM tasks WHERE task_id = ?",
             (task_id,),
         ).fetchone()
@@ -197,6 +206,7 @@ class Store:
             cwd=row["cwd"],
             description=row["description"],
             latest_session_id=row["latest_session_id"],
+            latest_session_is_explicit=bool(row["latest_session_is_explicit"]),
             archived=bool(row["archived"]),
         )
 
@@ -249,7 +259,7 @@ class Store:
                 (session_id, task.task_id, None, cwd, "idle", int(archived), now, now),
             )
             conn.execute(
-                "UPDATE tasks SET latest_session_id = ? WHERE task_id = ?",
+                "UPDATE tasks SET latest_session_id = ?, latest_session_is_explicit = 0 WHERE task_id = ?",
                 (session_id, task.task_id),
             )
         return self.get_session(session_id)
@@ -286,8 +296,11 @@ class Store:
                 session = self.get_session(task.latest_session_id)
             except ValueError:
                 session = None
-            # latest_session_id represents an explicit controller choice; it must win even if archived.
-            if session is not None:
+            if session is not None and (
+                include_archived
+                or not session.archived
+                or task.latest_session_is_explicit
+            ):
                 return session
 
         sql = "SELECT session_id FROM sessions WHERE task_id = ?"
@@ -300,6 +313,7 @@ class Store:
         return self.get_session(row["session_id"]) if row else None
 
     def archive_session(self, session_id: str) -> None:
+        self.get_session(session_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -308,6 +322,7 @@ class Store:
             )
 
     def unarchive_session(self, session_id: str) -> None:
+        self.get_session(session_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -324,7 +339,7 @@ class Store:
                 (self._now(), session.session_id),
             )
             conn.execute(
-                "UPDATE tasks SET latest_session_id = ? WHERE task_id = ?",
+                "UPDATE tasks SET latest_session_id = ?, latest_session_is_explicit = 1 WHERE task_id = ?",
                 (session.session_id, session.task_id),
             )
             conn.execute(
@@ -334,6 +349,7 @@ class Store:
             )
 
     def bind_codex_thread_id(self, session_id: str, codex_thread_id: str) -> None:
+        self.get_session(session_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -418,6 +434,7 @@ class Store:
         result_summary: dict[str, Any] | None,
         decision_reason: str = "",
     ) -> None:
+        self.get_command(command_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -472,6 +489,7 @@ class Store:
         )
 
     def bind_process_identity(self, execution_id: str, pid: int, process_group_id: int) -> None:
+        self.get_execution(execution_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
@@ -480,6 +498,7 @@ class Store:
             )
 
     def finish_execution(self, execution_id: str, outcome: dict[str, Any]) -> Execution:
+        self.get_execution(execution_id)
         ended_at = self._now()
         state = str(outcome.get("state") or "ended")
         exit_reason = outcome.get("exit_reason")
@@ -493,6 +512,7 @@ class Store:
         return self.get_execution(execution_id)
 
     def attach_report(self, execution_id: str, report: dict[str, Any]) -> None:
+        self.get_execution(execution_id)
         now = self._now()
         report_status = report.get("execution_status")
         with self._connect() as conn:
@@ -578,23 +598,116 @@ class Store:
                     "SELECT active_task_id, active_session_id, active_command_id, active_execution_id, lock_state, heartbeat_at, since "
                     "FROM runtime_lock WHERE singleton = 1"
                 ).fetchone()
-            task_id = existing["active_task_id"] if active_task_id is _UNSET else active_task_id
+            task_is_explicit = active_task_id is not _UNSET
+            session_is_explicit = active_session_id is not _UNSET
+            command_is_explicit = active_command_id is not _UNSET
+            execution_is_explicit = active_execution_id is not _UNSET
+
+            task_id = existing["active_task_id"] if not task_is_explicit else active_task_id
             session_id = (
                 existing["active_session_id"]
-                if active_session_id is _UNSET
+                if not session_is_explicit
                 else active_session_id
             )
             command_id = (
                 existing["active_command_id"]
-                if active_command_id is _UNSET
+                if not command_is_explicit
                 else active_command_id
             )
             execution_id = (
                 existing["active_execution_id"]
-                if active_execution_id is _UNSET
+                if not execution_is_explicit
                 else active_execution_id
             )
             hb = existing["heartbeat_at"] if heartbeat_at is _UNSET else heartbeat_at
+
+            if lock_state == "idle":
+                if not task_is_explicit:
+                    task_id = None
+                if not session_is_explicit:
+                    session_id = None
+                if not command_is_explicit:
+                    command_id = None
+                if not execution_is_explicit:
+                    execution_id = None
+                if heartbeat_at is _UNSET:
+                    hb = None
+
+            elif execution_is_explicit:
+                if execution_id is None:
+                    if not command_is_explicit:
+                        command_id = None
+                    if not session_is_explicit:
+                        session_id = None
+                    if not task_is_explicit:
+                        task_id = None
+                else:
+                    execution_row = conn.execute(
+                        "SELECT command_id, session_id FROM executions WHERE execution_id = ?",
+                        (execution_id,),
+                    ).fetchone()
+                    if execution_row is None:
+                        if not command_is_explicit:
+                            command_id = None
+                        if not session_is_explicit:
+                            session_id = None
+                        if not task_is_explicit:
+                            task_id = None
+                    else:
+                        derived_command_id = execution_row["command_id"]
+                        derived_session_id = execution_row["session_id"]
+                        session_row = conn.execute(
+                            "SELECT task_id FROM sessions WHERE session_id = ?",
+                            (derived_session_id,),
+                        ).fetchone()
+                        derived_task_id = session_row["task_id"] if session_row else None
+                        if command_is_explicit and command_id != derived_command_id:
+                            raise ValueError("active_command_id does not match active_execution_id")
+                        if session_is_explicit and session_id != derived_session_id:
+                            raise ValueError("active_session_id does not match active_execution_id")
+                        if task_is_explicit and task_id != derived_task_id:
+                            raise ValueError("active_task_id does not match active_execution_id")
+                        command_id = derived_command_id
+                        session_id = derived_session_id
+                        task_id = derived_task_id
+
+            elif session_is_explicit:
+                if not execution_is_explicit:
+                    execution_id = None
+                if not command_is_explicit:
+                    command_id = None
+                if session_id is None:
+                    if not task_is_explicit:
+                        task_id = None
+                else:
+                    session_row = conn.execute(
+                        "SELECT task_id FROM sessions WHERE session_id = ?",
+                        (session_id,),
+                    ).fetchone()
+                    if session_row is None:
+                        if not task_is_explicit:
+                            task_id = None
+                    else:
+                        derived_task_id = session_row["task_id"]
+                        if task_is_explicit and task_id != derived_task_id:
+                            raise ValueError("active_task_id does not match active_session_id")
+                        task_id = derived_task_id
+
+            elif task_is_explicit:
+                if not session_is_explicit:
+                    session_id = None
+                if not command_is_explicit:
+                    command_id = None
+                if not execution_is_explicit:
+                    execution_id = None
+
+            elif command_is_explicit and not execution_is_explicit:
+                if not session_is_explicit:
+                    session_id = None
+                if not task_is_explicit:
+                    task_id = None
+                execution_id = None
+
             conn.execute(
                 "UPDATE runtime_lock SET active_task_id = ?, active_session_id = ?, active_command_id = ?, "
                 "active_execution_id = ?, lock_state = ?, heartbeat_at = ?, since = ? "

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from mail_controller.store import Store
 
 
@@ -30,6 +32,44 @@ def test_force_handoff_does_not_leave_phantom_lock(tmp_path: Path):
     assert store.get_runtime_lock().lock_state == "idle"
 
 
+def test_set_lock_state_clears_stale_ids_when_execution_is_cleared(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command("mail", "ops@example.com", "req-lock-1", "msg-lock-1", {"cmd": "run"})
+    execution = store.create_execution(command.command_id, session.session_id)
+
+    store.transfer_lock_to(execution.execution_id, lock_state="running")
+    store.set_lock_state(active_execution_id=None, lock_state="handoff")
+
+    lock = store.get_runtime_lock()
+    assert lock.active_execution_id is None
+    assert lock.active_command_id is None
+    assert lock.active_session_id is None
+    assert lock.active_task_id is None
+    assert lock.lock_state == "handoff"
+
+
+def test_set_lock_state_clears_stale_ids_for_unknown_replacement_execution(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command("mail", "ops@example.com", "req-lock-2", "msg-lock-2", {"cmd": "run"})
+    execution = store.create_execution(command.command_id, session.session_id)
+
+    store.transfer_lock_to(execution.execution_id, lock_state="running")
+    store.set_lock_state(active_execution_id="exec-missing", lock_state="lost")
+
+    lock = store.get_runtime_lock()
+    assert lock.active_execution_id == "exec-missing"
+    assert lock.active_command_id is None
+    assert lock.active_session_id is None
+    assert lock.active_task_id is None
+    assert lock.lock_state == "lost"
+
+
 def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()
@@ -53,6 +93,21 @@ def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: 
     assert store.get_latest_session_for_task("task-a").session_id == "session-b"
     store.mark_session_current("session-a")
     assert store.get_latest_session_for_task("task-a").session_id == "session-a"
+
+
+def test_get_latest_session_for_task_ignores_archived_stale_latest_pointer_by_default(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    store.create_session("session-b", "task-a", "/tmp/task-a")
+
+    store.archive_session("session-b")
+
+    assert store.get_latest_session_for_task("task-a").session_id == "session-a"
+    assert store.get_latest_session_for_task("task-a", include_archived=True).session_id == "session-b"
 
 
 def test_latest_execution_report_is_stable_for_back_to_back_executions_in_same_second(
@@ -155,3 +210,27 @@ def test_mark_session_current_makes_archived_session_latest_by_default(tmp_path:
     # After explicitly marking current, default latest must return session-a even if archived.
     store.mark_session_current("session-a")
     assert store.get_latest_session_for_task("task-a").session_id == "session-a"
+
+
+def test_bind_codex_thread_id_raises_for_unknown_session(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown session"):
+        store.bind_codex_thread_id("session-missing", "thread-123")
+
+
+def test_mark_command_finished_raises_for_unknown_command(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown command"):
+        store.mark_command_finished("command-missing", "succeeded", {"status": "ok"})
+
+
+def test_bind_process_identity_raises_for_unknown_execution(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown execution"):
+        store.bind_process_identity("execution-missing", 123, 123)
