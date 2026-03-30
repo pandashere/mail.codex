@@ -14,6 +14,16 @@ def test_load_config_requires_shared_secret(monkeypatch: pytest.MonkeyPatch) -> 
         load_config()
 
 
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_config_rejects_blank_shared_secret(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", value)
+
+    with pytest.raises(ConfigError, match="MAIL_CONTROLLER_SHARED_SECRET"):
+        load_config()
+
+
 def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
     monkeypatch.setenv("MAIL_CONTROLLER_STATE_DB", "/tmp/state.db")
@@ -80,6 +90,21 @@ def test_load_config_uses_stable_absolute_defaults(
     assert config.state_db_path.is_absolute()
 
 
+def test_load_config_default_runtime_dir_uses_home_at_load_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MAIL_CONTROLLER_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("MAIL_CONTROLLER_STATE_DB", raising=False)
+
+    config = load_config()
+    expected_runtime_dir = tmp_path / ".mail-controller" / "runtime"
+
+    assert config.runtime_dir == expected_runtime_dir
+    assert config.state_db_path == expected_runtime_dir / "state.db"
+
+
 def test_load_config_expands_user_for_codex_skill_dir_from_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -101,6 +126,17 @@ def test_load_config_rejects_blank_subject_prefix(
 
     with pytest.raises(ConfigError, match="MAIL_CONTROLLER_SUBJECT_PREFIX"):
         load_config()
+
+
+def test_load_config_normalizes_subject_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "  [mail]  ")
+
+    config = load_config()
+
+    assert config.subject_prefix == "[mail]"
 
 
 @pytest.mark.parametrize(

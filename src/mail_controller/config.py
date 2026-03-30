@@ -9,9 +9,6 @@ class ConfigError(RuntimeError):
     pass
 
 
-DEFAULT_RUNTIME_DIR = Path.home() / ".mail-controller" / "runtime"
-
-
 @dataclass(frozen=True)
 class Config:
     shared_secret: str
@@ -73,19 +70,20 @@ def _parse_float_env(
 
 def load_config() -> Config:
     shared_secret = os.getenv("MAIL_CONTROLLER_SHARED_SECRET")
-    if not shared_secret:
+    if shared_secret is None or not shared_secret.strip():
         raise ConfigError("MAIL_CONTROLLER_SHARED_SECRET is required")
+    shared_secret = shared_secret.strip()
 
     runtime_dir_raw = os.getenv("MAIL_CONTROLLER_RUNTIME_DIR")
     if runtime_dir_raw:
         runtime_dir = Path(runtime_dir_raw).expanduser()
     else:
-        runtime_dir = DEFAULT_RUNTIME_DIR
+        runtime_dir = Path.home() / ".mail-controller" / "runtime"
 
     state_db_path = Path(
         os.getenv("MAIL_CONTROLLER_STATE_DB", str(runtime_dir / "state.db"))
     ).expanduser()
-    subject_prefix = os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]")
+    subject_prefix = os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]").strip()
     if not subject_prefix.strip():
         raise ConfigError("MAIL_CONTROLLER_SUBJECT_PREFIX must not be blank")
 
