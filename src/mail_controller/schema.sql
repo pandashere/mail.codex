@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS executions (
     ended_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS execution_reports (
+    report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+    report_status TEXT,
+    report_payload_json TEXT NOT NULL,
+    attached_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_execution_reports_execution_id
+    ON execution_reports(execution_id);
+
 CREATE TABLE IF NOT EXISTS runtime_lock (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     active_task_id TEXT,

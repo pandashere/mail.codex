@@ -118,6 +118,29 @@ def test_latest_execution_report_orders_by_report_attachment_time_not_execution_
     assert store.latest_execution_report()["summary"] == "exec1-report"
 
 
+def test_latest_execution_report_breaks_ties_by_monotonic_attachment_order(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    # Force equal timestamps for report attachments so timestamp ordering cannot help.
+    store._now = lambda: "2026-01-01T00:00:00+00:00"  # type: ignore[method-assign]
+
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-30", "msg-30", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-31", "msg-31", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+
+    # exec1 was created first, but we attach its report last (same timestamp).
+    store.attach_report(exec2.execution_id, {"report_source": "controller_fallback", "summary": "first-attach"})
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "second-attach"})
+
+    assert store.latest_execution_report()["summary"] == "second-attach"
+
+
 def test_mark_session_current_makes_archived_session_latest_by_default(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()

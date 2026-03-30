@@ -119,6 +119,31 @@ class Store:
             }
             if "report_attached_at" not in cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN report_attached_at TEXT")
+            # Backfill legacy report storage from executions -> execution_reports exactly once.
+            # V1 originally stored the latest report directly on executions; newer logic reads
+            # reports from execution_reports for monotonic ordering.
+            report_count_row = conn.execute(
+                "SELECT COUNT(1) AS n FROM execution_reports"
+            ).fetchone()
+            report_count = int(report_count_row["n"]) if report_count_row else 0
+            if report_count == 0:
+                legacy_rows = conn.execute(
+                    "SELECT execution_id, report_status, report_payload_json, "
+                    "COALESCE(report_attached_at, last_event_at, started_at) AS attached_at, rowid "
+                    "FROM executions WHERE report_payload_json IS NOT NULL "
+                    "ORDER BY attached_at ASC, rowid ASC"
+                ).fetchall()
+                for row in legacy_rows:
+                    conn.execute(
+                        "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            row["execution_id"],
+                            row["report_status"],
+                            row["report_payload_json"],
+                            row["attached_at"],
+                        ),
+                    )
             conn.execute(
                 "INSERT INTO runtime_lock (singleton, lock_state, since) VALUES (1, ?, ?) "
                 "ON CONFLICT(singleton) DO NOTHING",
@@ -472,6 +497,12 @@ class Store:
         report_status = report.get("execution_status")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            # Insert into a dedicated report log so "latest report" has a true monotonic ordering key.
+            conn.execute(
+                "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
+                "VALUES (?, ?, ?, ?)",
+                (execution_id, report_status, self._json(report), now),
+            )
             conn.execute(
                 "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
                 "WHERE execution_id = ?",
@@ -486,26 +517,30 @@ class Store:
 
     def latest_execution_report(self) -> dict[str, Any] | None:
         row = self._connect().execute(
-            "SELECT report_payload_json FROM executions "
-            "WHERE report_payload_json IS NOT NULL "
-            # Must reflect report attachment/update time, not execution creation/finish.
-            "ORDER BY report_attached_at DESC, rowid DESC LIMIT 1"
+            "SELECT report_payload_json FROM execution_reports ORDER BY report_id DESC LIMIT 1"
         ).fetchone()
         if row is None:
-            return None
+            # Backward-compat fallback (should be migrated on initialize).
+            legacy = self._connect().execute(
+                "SELECT report_payload_json FROM executions WHERE report_payload_json IS NOT NULL "
+                "ORDER BY report_attached_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+            if legacy is None:
+                return None
+            return self._parse_json(legacy["report_payload_json"])
         return self._parse_json(row["report_payload_json"])
 
     def execution_reports_for(self, execution_id: str) -> list[dict[str, Any]]:
-        row = self._connect().execute(
-            "SELECT report_payload_json FROM executions WHERE execution_id = ?",
+        rows = self._connect().execute(
+            "SELECT report_payload_json FROM execution_reports WHERE execution_id = ? ORDER BY report_id ASC",
             (execution_id,),
-        ).fetchone()
-        if row is None or row["report_payload_json"] is None:
-            return []
-        report = self._parse_json(row["report_payload_json"])
-        if not isinstance(report, dict):
-            return []
-        return [report]
+        ).fetchall()
+        reports: list[dict[str, Any]] = []
+        for row in rows:
+            parsed = self._parse_json(row["report_payload_json"])
+            if isinstance(parsed, dict):
+                reports.append(parsed)
+        return reports
 
     def get_active_execution(self) -> Execution | None:
         lock = self.get_runtime_lock()
