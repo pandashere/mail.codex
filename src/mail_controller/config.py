@@ -105,6 +105,10 @@ def load_config() -> Config:
     else:
         codex_skill_dir = Path(os.path.expanduser("~/.codex/skills"))
 
+    codex_bin = os.getenv("MAIL_CONTROLLER_CODEX_BIN", "codex").strip()
+    if not codex_bin:
+        raise ConfigError("MAIL_CONTROLLER_CODEX_BIN must not be blank")
+
     subject_prefix = os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]").strip()
     if not subject_prefix.strip():
         raise ConfigError("MAIL_CONTROLLER_SUBJECT_PREFIX must not be blank")
@@ -113,7 +117,7 @@ def load_config() -> Config:
         shared_secret=shared_secret,
         state_db_path=state_db_path,
         runtime_dir=runtime_dir,
-        codex_bin=os.getenv("MAIL_CONTROLLER_CODEX_BIN", "codex"),
+        codex_bin=codex_bin,
         codex_skill_dir=codex_skill_dir,
         imap_host=os.getenv("MAIL_CONTROLLER_IMAP_HOST", ""),
         imap_port=_parse_int_env("MAIL_CONTROLLER_IMAP_PORT", "993", minimum=1, maximum=65535),

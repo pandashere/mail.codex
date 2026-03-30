@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from mail_controller.config import ConfigError, load_config
+
+
+@pytest.fixture(autouse=True)
+def clear_mail_controller_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in tuple(os.environ):
+        if key.startswith("MAIL_CONTROLLER_"):
+            monkeypatch.delenv(key, raising=False)
 
 
 def test_load_config_requires_shared_secret(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,6 +168,17 @@ def test_load_config_normalizes_subject_prefix(
     config = load_config()
 
     assert config.subject_prefix == "[mail]"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_config_rejects_blank_codex_bin(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("MAIL_CONTROLLER_CODEX_BIN", value)
+
+    with pytest.raises(ConfigError, match="MAIL_CONTROLLER_CODEX_BIN"):
+        load_config()
 
 
 @pytest.mark.parametrize(

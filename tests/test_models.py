@@ -8,8 +8,10 @@ import pytest
 
 from mail_controller.models import (
     FINAL_REPORT_ARRAY_FIELDS,
+    FINAL_REPORT_BOOLEAN_FIELDS,
     FINAL_REPORT_ENUMS,
     FINAL_REPORT_REQUIRED_FIELDS,
+    FINAL_REPORT_STRING_FIELDS,
     FinalReport,
 )
 
@@ -187,6 +189,11 @@ def test_final_report_schema_required_fields_and_enums() -> None:
     assert schema["additionalProperties"] is False
     for field_name, allowed_values in FINAL_REPORT_ENUMS.items():
         assert schema["properties"][field_name]["enum"] == list(allowed_values)
+        assert schema["properties"][field_name]["type"] == "string"
+    for field_name in FINAL_REPORT_STRING_FIELDS:
+        assert schema["properties"][field_name]["type"] == "string"
+    for field_name in FINAL_REPORT_BOOLEAN_FIELDS:
+        assert schema["properties"][field_name]["type"] == "boolean"
     for field_name in FINAL_REPORT_ARRAY_FIELDS:
         assert schema["properties"][field_name] == {
             "type": "array",
