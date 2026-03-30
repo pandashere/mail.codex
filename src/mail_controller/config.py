@@ -9,6 +9,9 @@ class ConfigError(RuntimeError):
     pass
 
 
+DEFAULT_RUNTIME_DIR = Path.home() / ".mail-controller" / "runtime"
+
+
 @dataclass(frozen=True)
 class Config:
     shared_secret: str
@@ -33,20 +36,39 @@ class Config:
     interrupt_hard_stop_seconds: float
 
 
-def _parse_int_env(name: str, default: str) -> int:
+def _parse_int_env(
+    name: str,
+    default: str,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
     value = os.getenv(name, default)
     try:
-        return int(value)
+        parsed = int(value)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a valid integer") from exc
+    if minimum is not None and parsed < minimum:
+        raise ConfigError(f"{name} must be >= {minimum}")
+    if maximum is not None and parsed > maximum:
+        raise ConfigError(f"{name} must be <= {maximum}")
+    return parsed
 
 
-def _parse_float_env(name: str, default: str) -> float:
+def _parse_float_env(
+    name: str,
+    default: str,
+    *,
+    minimum_exclusive: float | None = None,
+) -> float:
     value = os.getenv(name, default)
     try:
-        return float(value)
+        parsed = float(value)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a valid float") from exc
+    if minimum_exclusive is not None and parsed <= minimum_exclusive:
+        raise ConfigError(f"{name} must be > {minimum_exclusive}")
+    return parsed
 
 
 def load_config() -> Config:
@@ -54,10 +76,20 @@ def load_config() -> Config:
     if not shared_secret:
         raise ConfigError("MAIL_CONTROLLER_SHARED_SECRET is required")
 
+    runtime_dir_raw = os.getenv("MAIL_CONTROLLER_RUNTIME_DIR")
+    if runtime_dir_raw:
+        runtime_dir = Path(runtime_dir_raw).expanduser()
+    else:
+        runtime_dir = DEFAULT_RUNTIME_DIR
+
+    state_db_path = Path(
+        os.getenv("MAIL_CONTROLLER_STATE_DB", str(runtime_dir / "state.db"))
+    ).expanduser()
+
     return Config(
         shared_secret=shared_secret,
-        state_db_path=Path(os.getenv("MAIL_CONTROLLER_STATE_DB", "runtime/state.db")),
-        runtime_dir=Path(os.getenv("MAIL_CONTROLLER_RUNTIME_DIR", "runtime")),
+        state_db_path=state_db_path,
+        runtime_dir=runtime_dir,
         codex_bin=os.getenv("MAIL_CONTROLLER_CODEX_BIN", "codex"),
         codex_skill_dir=Path(
             os.getenv(
@@ -66,12 +98,12 @@ def load_config() -> Config:
             )
         ),
         imap_host=os.getenv("MAIL_CONTROLLER_IMAP_HOST", ""),
-        imap_port=_parse_int_env("MAIL_CONTROLLER_IMAP_PORT", "993"),
+        imap_port=_parse_int_env("MAIL_CONTROLLER_IMAP_PORT", "993", minimum=1, maximum=65535),
         imap_user=os.getenv("MAIL_CONTROLLER_IMAP_USER", ""),
         imap_password=os.getenv("MAIL_CONTROLLER_IMAP_PASSWORD", ""),
         imap_folder=os.getenv("MAIL_CONTROLLER_IMAP_FOLDER", "INBOX"),
         smtp_host=os.getenv("MAIL_CONTROLLER_SMTP_HOST", ""),
-        smtp_port=_parse_int_env("MAIL_CONTROLLER_SMTP_PORT", "465"),
+        smtp_port=_parse_int_env("MAIL_CONTROLLER_SMTP_PORT", "465", minimum=1, maximum=65535),
         smtp_user=os.getenv("MAIL_CONTROLLER_SMTP_USER", ""),
         smtp_password=os.getenv("MAIL_CONTROLLER_SMTP_PASSWORD", ""),
         smtp_from=os.getenv("MAIL_CONTROLLER_SMTP_FROM", ""),
@@ -82,12 +114,12 @@ def load_config() -> Config:
         ),
         subject_prefix=os.getenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[codex]"),
         poll_interval_seconds=_parse_int_env(
-            "MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "30"
+            "MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "30", minimum=1
         ),
         interrupt_grace_seconds=_parse_float_env(
-            "MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "5"
+            "MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "5", minimum_exclusive=0
         ),
         interrupt_hard_stop_seconds=_parse_float_env(
-            "MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "2"
+            "MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "2", minimum_exclusive=0
         ),
     )

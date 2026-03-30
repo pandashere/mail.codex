@@ -63,6 +63,23 @@ def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.interrupt_hard_stop_seconds == 3.25
 
 
+def test_load_config_uses_stable_absolute_defaults(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.delenv("MAIL_CONTROLLER_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("MAIL_CONTROLLER_STATE_DB", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    config = load_config()
+    expected_runtime_dir = Path.home() / ".mail-controller" / "runtime"
+
+    assert config.runtime_dir == expected_runtime_dir
+    assert config.runtime_dir.is_absolute()
+    assert config.state_db_path == expected_runtime_dir / "state.db"
+    assert config.state_db_path.is_absolute()
+
+
 @pytest.mark.parametrize(
     ("env_name", "env_value"),
     [
@@ -74,6 +91,33 @@ def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_load_config_invalid_numeric_values_raise_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv(env_name, env_value)
+
+    with pytest.raises(ConfigError, match=env_name):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value"),
+    [
+        ("MAIL_CONTROLLER_IMAP_PORT", "0"),
+        ("MAIL_CONTROLLER_IMAP_PORT", "65536"),
+        ("MAIL_CONTROLLER_SMTP_PORT", "0"),
+        ("MAIL_CONTROLLER_SMTP_PORT", "65536"),
+        ("MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "0"),
+        ("MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "-1"),
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "0"),
+        ("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "-1"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "0"),
+        ("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "-1"),
+    ],
+)
+def test_load_config_invalid_numeric_ranges_raise_config_error(
     monkeypatch: pytest.MonkeyPatch,
     env_name: str,
     env_value: str,

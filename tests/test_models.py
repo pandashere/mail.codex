@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import fields
 import json
 from pathlib import Path
 
 import pytest
 
-from mail_controller.models import FinalReport
+from mail_controller.models import (
+    FINAL_REPORT_ARRAY_FIELDS,
+    FINAL_REPORT_ENUMS,
+    FINAL_REPORT_REQUIRED_FIELDS,
+    FinalReport,
+)
 
 
 def _payload() -> dict:
@@ -165,40 +171,16 @@ def test_final_report_schema_required_fields_and_enums() -> None:
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
-    expected_required = [
-        "execution_status",
-        "report_source",
-        "bootstrap_skill_loaded",
-        "summary",
-        "current_task",
-        "current_session",
-        "cwd",
-        "last_known_action",
-        "artifacts_or_changes",
-        "next_recommended_action",
-        "needs_attention",
-    ]
-
-    assert set(schema["required"]) == set(expected_required)
-    assert len(schema["required"]) == len(expected_required)
+    assert set(schema["required"]) == set(FINAL_REPORT_REQUIRED_FIELDS)
+    assert len(schema["required"]) == len(FINAL_REPORT_REQUIRED_FIELDS)
+    assert {field.name for field in fields(FinalReport)} == set(
+        FINAL_REPORT_REQUIRED_FIELDS
+    )
     assert schema["additionalProperties"] is False
-    assert schema["properties"]["report_source"]["enum"] == [
-        "codex_final",
-        "controller_fallback",
-    ]
-    assert schema["properties"]["execution_status"]["enum"] == [
-        "completed",
-        "interrupted",
-        "failed",
-        "timed_out",
-        "lost",
-        "blocked",
-    ]
-    assert schema["properties"]["artifacts_or_changes"] == {
-        "type": "array",
-        "items": {"type": "string"},
-    }
-    assert schema["properties"]["next_recommended_action"] == {
-        "type": "array",
-        "items": {"type": "string"},
-    }
+    for field_name, allowed_values in FINAL_REPORT_ENUMS.items():
+        assert schema["properties"][field_name]["enum"] == list(allowed_values)
+    for field_name in FINAL_REPORT_ARRAY_FIELDS:
+        assert schema["properties"][field_name] == {
+            "type": "array",
+            "items": {"type": "string"},
+        }
