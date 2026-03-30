@@ -1,0 +1,625 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+from uuid import uuid4
+from datetime import datetime, timezone
+
+
+_UNSET = object()
+
+
+@dataclass(frozen=True)
+class Task:
+    task_id: str
+    name: str
+    cwd: str
+    description: str
+    latest_session_id: str | None
+    archived: bool
+
+
+@dataclass(frozen=True)
+class Session:
+    session_id: str
+    task_id: str
+    codex_thread_id: str | None
+    cwd: str
+    status: str
+    summary: str
+    archived: bool
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class Command:
+    command_id: str
+    source_type: str
+    source_sender: str
+    request_id: str
+    source_message_id: str
+    parsed_command: dict[str, Any]
+    status: str
+    decision_reason: str
+    result_summary: dict[str, Any] | None
+    created_at: str
+    finished_at: str | None
+
+
+@dataclass(frozen=True)
+class Execution:
+    execution_id: str
+    command_id: str
+    session_id: str
+    pid: int | None
+    process_group_id: int | None
+    last_message_path: str | None
+    state: str
+    exit_reason: str | None
+    report_status: str | None
+    report_payload: dict[str, Any] | None
+    last_event_at: str | None
+    started_at: str
+    ended_at: str | None
+
+
+@dataclass(frozen=True)
+class RuntimeLock:
+    active_task_id: str | None
+    active_session_id: str | None
+    active_command_id: str | None
+    active_execution_id: str | None
+    lock_state: str
+    heartbeat_at: str | None
+    since: str
+
+
+class Store:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self._lock_history: list[str] = []
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    def _new_id(self) -> str:
+        return uuid4().hex
+
+    def _json(self, payload: Any) -> str:
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    def _parse_json(self, value: str | None) -> Any:
+        if value is None:
+            return None
+        return json.loads(value)
+
+    def initialize(self) -> None:
+        schema_path = Path(__file__).with_name("schema.sql")
+        schema = schema_path.read_text(encoding="utf-8")
+        with self._connect() as conn:
+            conn.executescript(schema)
+            conn.execute(
+                "INSERT INTO runtime_lock (singleton, lock_state, since) VALUES (1, ?, ?) "
+                "ON CONFLICT(singleton) DO NOTHING",
+                ("idle", self._now()),
+            )
+            conn.execute(
+                "INSERT INTO controller_state (singleton, current_task_id) VALUES (1, NULL) "
+                "ON CONFLICT(singleton) DO NOTHING"
+            )
+
+    # --- Tasks ---
+    def create_task(self, name: str, cwd: str) -> Task:
+        task_id = self._new_id()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO tasks (task_id, name, cwd) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET cwd = excluded.cwd",
+                (task_id, name, cwd),
+            )
+        return self.get_task(name)
+
+    def get_task(self, name: str) -> Task:
+        row = self._connect().execute(
+            "SELECT task_id, name, cwd, description, latest_session_id, archived "
+            "FROM tasks WHERE name = ?",
+            (name,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"unknown task: {name}")
+        return Task(
+            task_id=row["task_id"],
+            name=row["name"],
+            cwd=row["cwd"],
+            description=row["description"],
+            latest_session_id=row["latest_session_id"],
+            archived=bool(row["archived"]),
+        )
+
+    def _get_task_by_id(self, task_id: str) -> Task:
+        row = self._connect().execute(
+            "SELECT task_id, name, cwd, description, latest_session_id, archived "
+            "FROM tasks WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"unknown task id: {task_id}")
+        return Task(
+            task_id=row["task_id"],
+            name=row["name"],
+            cwd=row["cwd"],
+            description=row["description"],
+            latest_session_id=row["latest_session_id"],
+            archived=bool(row["archived"]),
+        )
+
+    def find_task(self, name: str) -> Task | None:
+        try:
+            return self.get_task(name)
+        except ValueError:
+            return None
+
+    def update_task_cwd(self, task_name: str, cwd: str) -> None:
+        task = self.get_task(task_name)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE tasks SET cwd = ? WHERE task_id = ?", (cwd, task.task_id))
+
+    def set_current_task(self, task_name: str) -> None:
+        task = self.get_task(task_name)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO controller_state (singleton, current_task_id) VALUES (1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET current_task_id = excluded.current_task_id",
+                (task.task_id,),
+            )
+
+    def get_current_task(self) -> Task | None:
+        row = self._connect().execute(
+            "SELECT current_task_id FROM controller_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None or row["current_task_id"] is None:
+            return None
+        return self._get_task_by_id(row["current_task_id"])
+
+    # --- Sessions ---
+    def create_session(
+        self,
+        session_id: str,
+        task_name: str,
+        cwd: str,
+        archived: bool = False,
+    ) -> Session:
+        task = self.get_task(task_name)
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO sessions "
+                "(session_id, task_id, codex_thread_id, cwd, status, archived, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, task.task_id, None, cwd, "idle", int(archived), now, now),
+            )
+            conn.execute(
+                "UPDATE tasks SET latest_session_id = ? WHERE task_id = ?",
+                (session_id, task.task_id),
+            )
+        return self.get_session(session_id)
+
+    def create_new_session_for_run(self, task_name: str, cwd: str) -> Session:
+        return self.create_session(self._new_id(), task_name, cwd, archived=False)
+
+    def get_session(self, session_id: str) -> Session:
+        row = self._connect().execute(
+            "SELECT session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at "
+            "FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"unknown session: {session_id}")
+        return Session(
+            session_id=row["session_id"],
+            task_id=row["task_id"],
+            codex_thread_id=row["codex_thread_id"],
+            cwd=row["cwd"],
+            status=row["status"],
+            summary=row["summary"],
+            archived=bool(row["archived"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def get_latest_session_for_task(
+        self, task_name: str, *, include_archived: bool = False
+    ) -> Session | None:
+        task = self.get_task(task_name)
+        sql = "SELECT session_id FROM sessions WHERE task_id = ?"
+        params: list[Any] = [task.task_id]
+        if not include_archived:
+            sql += " AND archived = 0"
+        sql += " ORDER BY updated_at DESC LIMIT 1"
+        row = self._connect().execute(sql, params).fetchone()
+        return self.get_session(row["session_id"]) if row else None
+
+    def archive_session(self, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE sessions SET archived = 1, updated_at = ? WHERE session_id = ?",
+                (self._now(), session_id),
+            )
+
+    def unarchive_session(self, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE sessions SET archived = 0, updated_at = ? WHERE session_id = ?",
+                (self._now(), session_id),
+            )
+
+    def mark_session_current(self, session_id: str) -> None:
+        session = self.get_session(session_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE tasks SET latest_session_id = ? WHERE task_id = ?",
+                (session.session_id, session.task_id),
+            )
+            conn.execute(
+                "INSERT INTO controller_state (singleton, current_task_id) VALUES (1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET current_task_id = excluded.current_task_id",
+                (session.task_id,),
+            )
+
+    def bind_codex_thread_id(self, session_id: str, codex_thread_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE sessions SET codex_thread_id = ?, updated_at = ? WHERE session_id = ?",
+                (codex_thread_id, self._now(), session_id),
+            )
+
+    def count_sessions(self) -> int:
+        row = self._connect().execute("SELECT COUNT(1) AS n FROM sessions").fetchone()
+        return int(row["n"]) if row else 0
+
+    # --- Commands ---
+    def record_command(
+        self,
+        source_type: str,
+        sender: str,
+        request_id: str,
+        message_id: str,
+        parsed_command: dict[str, Any],
+    ) -> Command:
+        command_id: str | None = None
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT command_id FROM commands WHERE source_sender = ? AND request_id = ?",
+                (sender, request_id),
+            ).fetchone()
+            if row:
+                command_id = row["command_id"]
+            else:
+                command_id = self._new_id()
+                conn.execute(
+                    "INSERT INTO commands "
+                    "(command_id, source_type, source_sender, request_id, source_message_id, "
+                    "parsed_command_json, status, decision_reason, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        command_id,
+                        source_type,
+                        sender,
+                        request_id,
+                        message_id,
+                        self._json(parsed_command),
+                        "received",
+                        "",
+                        self._now(),
+                    ),
+                )
+        assert command_id is not None
+        return self.get_command(command_id)
+
+    def get_command(self, command_id: str) -> Command:
+        row = self._connect().execute(
+            "SELECT command_id, source_type, source_sender, request_id, source_message_id, "
+            "parsed_command_json, status, decision_reason, result_summary_json, created_at, finished_at "
+            "FROM commands WHERE command_id = ?",
+            (command_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"unknown command: {command_id}")
+        return Command(
+            command_id=row["command_id"],
+            source_type=row["source_type"],
+            source_sender=row["source_sender"],
+            request_id=row["request_id"],
+            source_message_id=row["source_message_id"],
+            parsed_command=self._parse_json(row["parsed_command_json"]) or {},
+            status=row["status"],
+            decision_reason=row["decision_reason"],
+            result_summary=self._parse_json(row["result_summary_json"]),
+            created_at=row["created_at"],
+            finished_at=row["finished_at"],
+        )
+
+    def get_command_result(self, command_id: str) -> dict[str, Any] | None:
+        return self.get_command(command_id).result_summary
+
+    def mark_command_finished(
+        self,
+        command_id: str,
+        status: str,
+        result_summary: dict[str, Any] | None,
+        decision_reason: str = "",
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE commands SET status = ?, decision_reason = ?, result_summary_json = ?, finished_at = ? "
+                "WHERE command_id = ?",
+                (
+                    status,
+                    decision_reason,
+                    None if result_summary is None else self._json(result_summary),
+                    self._now(),
+                    command_id,
+                ),
+            )
+
+    # --- Executions ---
+    def create_execution(self, command_id: str, session_id: str, *, state: str = "running") -> Execution:
+        execution_id = self._new_id()
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO executions (execution_id, command_id, session_id, state, started_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (execution_id, command_id, session_id, state, now),
+            )
+        return self.get_execution(execution_id)
+
+    def get_execution(self, execution_id: str) -> Execution:
+        row = self._connect().execute(
+            "SELECT execution_id, command_id, session_id, pid, process_group_id, last_message_path, state, "
+            "exit_reason, report_status, report_payload_json, last_event_at, started_at, ended_at "
+            "FROM executions WHERE execution_id = ?",
+            (execution_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"unknown execution: {execution_id}")
+        return Execution(
+            execution_id=row["execution_id"],
+            command_id=row["command_id"],
+            session_id=row["session_id"],
+            pid=row["pid"],
+            process_group_id=row["process_group_id"],
+            last_message_path=row["last_message_path"],
+            state=row["state"],
+            exit_reason=row["exit_reason"],
+            report_status=row["report_status"],
+            report_payload=self._parse_json(row["report_payload_json"]),
+            last_event_at=row["last_event_at"],
+            started_at=row["started_at"],
+            ended_at=row["ended_at"],
+        )
+
+    def bind_process_identity(self, execution_id: str, pid: int, process_group_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET pid = ?, process_group_id = ? WHERE execution_id = ?",
+                (pid, process_group_id, execution_id),
+            )
+
+    def finish_execution(self, execution_id: str, outcome: dict[str, Any]) -> Execution:
+        ended_at = self._now()
+        state = str(outcome.get("state") or "ended")
+        exit_reason = outcome.get("exit_reason")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET state = ?, exit_reason = ?, ended_at = ?, last_event_at = ? "
+                "WHERE execution_id = ?",
+                (state, exit_reason, ended_at, ended_at, execution_id),
+            )
+        return self.get_execution(execution_id)
+
+    def attach_report(self, execution_id: str, report: dict[str, Any]) -> None:
+        now = self._now()
+        report_status = report.get("execution_status")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET report_status = ?, report_payload_json = ?, last_event_at = ? "
+                "WHERE execution_id = ?",
+                (report_status, self._json(report), now, execution_id),
+            )
+
+    def list_nonterminal_executions(self) -> list[Execution]:
+        rows = self._connect().execute(
+            "SELECT execution_id FROM executions WHERE ended_at IS NULL ORDER BY started_at ASC"
+        ).fetchall()
+        return [self.get_execution(row["execution_id"]) for row in rows]
+
+    def latest_execution_report(self) -> dict[str, Any] | None:
+        row = self._connect().execute(
+            "SELECT report_payload_json FROM executions "
+            "WHERE report_payload_json IS NOT NULL "
+            "ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return self._parse_json(row["report_payload_json"])
+
+    def execution_reports_for(self, execution_id: str) -> list[dict[str, Any]]:
+        row = self._connect().execute(
+            "SELECT report_payload_json FROM executions WHERE execution_id = ?",
+            (execution_id,),
+        ).fetchone()
+        if row is None or row["report_payload_json"] is None:
+            return []
+        report = self._parse_json(row["report_payload_json"])
+        if not isinstance(report, dict):
+            return []
+        return [report]
+
+    def get_active_execution(self) -> Execution | None:
+        lock = self.get_runtime_lock()
+        if lock.active_execution_id is None:
+            return None
+        try:
+            return self.get_execution(lock.active_execution_id)
+        except ValueError:
+            return None
+
+    # --- Runtime Lock ---
+    def set_lock_state(
+        self,
+        *,
+        active_task_id: str | None | object = _UNSET,
+        active_session_id: str | None | object = _UNSET,
+        active_command_id: str | None | object = _UNSET,
+        active_execution_id: str | None | object = _UNSET,
+        lock_state: str,
+        heartbeat_at: str | None | object = _UNSET,
+    ) -> None:
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT active_task_id, active_session_id, active_command_id, active_execution_id, lock_state, heartbeat_at, since "
+                "FROM runtime_lock WHERE singleton = 1"
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO runtime_lock (singleton, lock_state, since) VALUES (1, ?, ?)",
+                    ("idle", now),
+                )
+                existing = conn.execute(
+                    "SELECT active_task_id, active_session_id, active_command_id, active_execution_id, lock_state, heartbeat_at, since "
+                    "FROM runtime_lock WHERE singleton = 1"
+                ).fetchone()
+            task_id = existing["active_task_id"] if active_task_id is _UNSET else active_task_id
+            session_id = (
+                existing["active_session_id"]
+                if active_session_id is _UNSET
+                else active_session_id
+            )
+            command_id = (
+                existing["active_command_id"]
+                if active_command_id is _UNSET
+                else active_command_id
+            )
+            execution_id = (
+                existing["active_execution_id"]
+                if active_execution_id is _UNSET
+                else active_execution_id
+            )
+            hb = existing["heartbeat_at"] if heartbeat_at is _UNSET else heartbeat_at
+            conn.execute(
+                "UPDATE runtime_lock SET active_task_id = ?, active_session_id = ?, active_command_id = ?, "
+                "active_execution_id = ?, lock_state = ?, heartbeat_at = ?, since = ? "
+                "WHERE singleton = 1",
+                (task_id, session_id, command_id, execution_id, lock_state, hb, now),
+            )
+        self._lock_history.append(lock_state)
+
+    def get_runtime_lock(self) -> RuntimeLock:
+        row = self._connect().execute(
+            "SELECT active_task_id, active_session_id, active_command_id, active_execution_id, lock_state, heartbeat_at, since "
+            "FROM runtime_lock WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            now = self._now()
+            return RuntimeLock(
+                active_task_id=None,
+                active_session_id=None,
+                active_command_id=None,
+                active_execution_id=None,
+                lock_state="idle",
+                heartbeat_at=None,
+                since=now,
+            )
+        return RuntimeLock(
+            active_task_id=row["active_task_id"],
+            active_session_id=row["active_session_id"],
+            active_command_id=row["active_command_id"],
+            active_execution_id=row["active_execution_id"],
+            lock_state=row["lock_state"],
+            heartbeat_at=row["heartbeat_at"],
+            since=row["since"],
+        )
+
+    def transfer_lock_to(self, execution_id: str, *, lock_state: str) -> None:
+        execution = self.get_execution(execution_id)
+        session = self.get_session(execution.session_id)
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE runtime_lock SET active_task_id = ?, active_session_id = ?, active_command_id = ?, "
+                "active_execution_id = ?, lock_state = ?, heartbeat_at = ?, since = ? "
+                "WHERE singleton = 1",
+                (
+                    session.task_id,
+                    session.session_id,
+                    execution.command_id,
+                    execution.execution_id,
+                    lock_state,
+                    now,
+                    now,
+                ),
+            )
+        self._lock_history.append(lock_state)
+
+    def clear_lock(self) -> None:
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE runtime_lock SET active_task_id = NULL, active_session_id = NULL, "
+                "active_command_id = NULL, active_execution_id = NULL, lock_state = ?, heartbeat_at = NULL, since = ? "
+                "WHERE singleton = 1",
+                ("idle", now),
+            )
+        self._lock_history.append("idle")
+
+    def lock_history(self) -> list[str]:
+        return list(self._lock_history)
+
+    # --- Convenience listing APIs used by later layers ---
+    def list_sessions(self, *, include_archived: bool = False) -> list[Session]:
+        sql = "SELECT session_id FROM sessions"
+        params: list[Any] = []
+        if not include_archived:
+            sql += " WHERE archived = 0"
+        sql += " ORDER BY updated_at DESC"
+        rows = self._connect().execute(sql, params).fetchall()
+        return [self.get_session(row["session_id"]) for row in rows]
+
+    def list_tasks(self, *, include_archived: bool = False) -> list[Task]:
+        sql = "SELECT name FROM tasks"
+        if not include_archived:
+            sql += " WHERE archived = 0"
+        sql += " ORDER BY name ASC"
+        rows = self._connect().execute(sql).fetchall()
+        return [self.get_task(row["name"]) for row in rows]
