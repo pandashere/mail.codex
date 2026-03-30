@@ -92,7 +92,8 @@ class Store:
         return conn
 
     def _now(self) -> str:
-        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        # Keep microseconds for diagnostics; ordering should not depend solely on timestamp resolution.
+        return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
     def _new_id(self) -> str:
         return uuid4().hex
@@ -247,11 +248,20 @@ class Store:
         self, task_name: str, *, include_archived: bool = False
     ) -> Session | None:
         task = self.get_task(task_name)
+        if task.latest_session_id:
+            try:
+                session = self.get_session(task.latest_session_id)
+            except ValueError:
+                session = None
+            if session is not None and (include_archived or not session.archived):
+                return session
+
         sql = "SELECT session_id FROM sessions WHERE task_id = ?"
         params: list[Any] = [task.task_id]
         if not include_archived:
             sql += " AND archived = 0"
-        sql += " ORDER BY updated_at DESC LIMIT 1"
+        # Do not rely on timestamps for ordering; fall back to insertion order (rowid).
+        sql += " ORDER BY rowid DESC LIMIT 1"
         row = self._connect().execute(sql, params).fetchone()
         return self.get_session(row["session_id"]) if row else None
 
@@ -275,6 +285,10 @@ class Store:
         session = self.get_session(session_id)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
+                (self._now(), session.session_id),
+            )
             conn.execute(
                 "UPDATE tasks SET latest_session_id = ? WHERE task_id = ?",
                 (session.session_id, session.task_id),
@@ -464,7 +478,8 @@ class Store:
         row = self._connect().execute(
             "SELECT report_payload_json FROM executions "
             "WHERE report_payload_json IS NOT NULL "
-            "ORDER BY started_at DESC LIMIT 1"
+            # rowid provides a stable ordering for back-to-back executions even when timestamps tie.
+            "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
         if row is None:
             return None

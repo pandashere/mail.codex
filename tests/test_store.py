@@ -29,3 +29,50 @@ def test_force_handoff_does_not_leave_phantom_lock(tmp_path: Path):
     store.clear_lock()
     assert store.get_runtime_lock().lock_state == "idle"
 
+
+def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    # Force distinct "updated_at" timestamps so a buggy implementation that orders only
+    # by updated_at will prefer session-b even after marking session-a current.
+    times = iter(
+        [
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:01+00:00",
+            "2026-01-01T00:00:02+00:00",
+            "2026-01-01T00:00:03+00:00",
+        ]
+    )
+    store._now = lambda: next(times)  # type: ignore[method-assign]
+
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    store.create_session("session-b", "task-a", "/tmp/task-a")
+
+    assert store.get_latest_session_for_task("task-a").session_id == "session-b"
+    store.mark_session_current("session-a")
+    assert store.get_latest_session_for_task("task-a").session_id == "session-a"
+
+
+def test_latest_execution_report_is_stable_for_back_to_back_executions_in_same_second(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    # Ensure started_at ties so ordering can't depend on second-resolution timestamps.
+    store._now = lambda: "2026-01-01T00:00:00+00:00"  # type: ignore[method-assign]
+
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-10", "msg-10", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "first"})
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-11", "msg-11", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+    store.attach_report(exec2.execution_id, {"report_source": "controller_fallback", "summary": "second"})
+
+    assert store.latest_execution_report()["summary"] == "second"
