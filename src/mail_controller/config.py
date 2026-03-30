@@ -94,7 +94,6 @@ def load_config() -> Config:
     shared_secret = os.getenv("MAIL_CONTROLLER_SHARED_SECRET")
     if shared_secret is None or not shared_secret.strip():
         raise ConfigError("MAIL_CONTROLLER_SHARED_SECRET is required")
-    shared_secret = shared_secret.strip()
 
     runtime_dir_raw = _get_path_env("MAIL_CONTROLLER_RUNTIME_DIR")
     if runtime_dir_raw:

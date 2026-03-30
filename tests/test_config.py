@@ -32,6 +32,17 @@ def test_load_config_rejects_blank_shared_secret(
         load_config()
 
 
+def test_load_config_preserves_exact_shared_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared_secret = "  topsecret  "
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", shared_secret)
+
+    config = load_config()
+
+    assert config.shared_secret == shared_secret
+
+
 def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
     monkeypatch.setenv("MAIL_CONTROLLER_STATE_DB", "/tmp/state.db")
