@@ -76,3 +76,59 @@ def test_latest_execution_report_is_stable_for_back_to_back_executions_in_same_s
     store.attach_report(exec2.execution_id, {"report_source": "controller_fallback", "summary": "second"})
 
     assert store.latest_execution_report()["summary"] == "second"
+
+
+def test_latest_execution_report_orders_by_report_attachment_time_not_execution_row(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    # We want: execution-2 is created later, but execution-1 gets a report attached later.
+    # latest_execution_report() must return the newest *attached report*.
+    times = iter(
+        [
+            # setup: task/session/commands/executions
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            # attach report to exec-2 first
+            "2026-01-01T00:00:01+00:00",
+            # attach report to exec-1 later
+            "2026-01-01T00:00:02+00:00",
+        ]
+    )
+    store._now = lambda: next(times)  # type: ignore[method-assign]
+
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-20", "msg-20", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-21", "msg-21", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+
+    store.attach_report(exec2.execution_id, {"report_source": "controller_fallback", "summary": "exec2-report"})
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "exec1-report"})
+
+    assert store.latest_execution_report()["summary"] == "exec1-report"
+
+
+def test_mark_session_current_makes_archived_session_latest_by_default(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a", archived=True)
+    store.create_session("session-b", "task-a", "/tmp/task-a", archived=False)
+
+    # Default latest excludes archived, so it should pick session-b before switching.
+    assert store.get_latest_session_for_task("task-a").session_id == "session-b"
+
+    # After explicitly marking current, default latest must return session-a even if archived.
+    store.mark_session_current("session-a")
+    assert store.get_latest_session_for_task("task-a").session_id == "session-a"

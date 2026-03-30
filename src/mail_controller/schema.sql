@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS executions (
     exit_reason TEXT,
     report_status TEXT,
     report_payload_json TEXT,
+    report_attached_at TEXT,
     last_event_at TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT
@@ -65,4 +66,3 @@ CREATE TABLE IF NOT EXISTS controller_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     current_task_id TEXT
 );
-

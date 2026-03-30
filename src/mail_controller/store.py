@@ -62,6 +62,7 @@ class Execution:
     exit_reason: str | None
     report_status: str | None
     report_payload: dict[str, Any] | None
+    report_attached_at: str | None
     last_event_at: str | None
     started_at: str
     ended_at: str | None
@@ -111,6 +112,13 @@ class Store:
         schema = schema_path.read_text(encoding="utf-8")
         with self._connect() as conn:
             conn.executescript(schema)
+            # Best-effort forward migration for older DBs: add report_attached_at if missing.
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(executions)").fetchall()
+            }
+            if "report_attached_at" not in cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_attached_at TEXT")
             conn.execute(
                 "INSERT INTO runtime_lock (singleton, lock_state, since) VALUES (1, ?, ?) "
                 "ON CONFLICT(singleton) DO NOTHING",
@@ -253,7 +261,8 @@ class Store:
                 session = self.get_session(task.latest_session_id)
             except ValueError:
                 session = None
-            if session is not None and (include_archived or not session.archived):
+            # latest_session_id represents an explicit controller choice; it must win even if archived.
+            if session is not None:
                 return session
 
         sql = "SELECT session_id FROM sessions WHERE task_id = ?"
@@ -414,7 +423,7 @@ class Store:
     def get_execution(self, execution_id: str) -> Execution:
         row = self._connect().execute(
             "SELECT execution_id, command_id, session_id, pid, process_group_id, last_message_path, state, "
-            "exit_reason, report_status, report_payload_json, last_event_at, started_at, ended_at "
+            "exit_reason, report_status, report_payload_json, report_attached_at, last_event_at, started_at, ended_at "
             "FROM executions WHERE execution_id = ?",
             (execution_id,),
         ).fetchone()
@@ -431,6 +440,7 @@ class Store:
             exit_reason=row["exit_reason"],
             report_status=row["report_status"],
             report_payload=self._parse_json(row["report_payload_json"]),
+            report_attached_at=row["report_attached_at"],
             last_event_at=row["last_event_at"],
             started_at=row["started_at"],
             ended_at=row["ended_at"],
@@ -463,9 +473,9 @@ class Store:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "UPDATE executions SET report_status = ?, report_payload_json = ?, last_event_at = ? "
+                "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
                 "WHERE execution_id = ?",
-                (report_status, self._json(report), now, execution_id),
+                (report_status, self._json(report), now, now, execution_id),
             )
 
     def list_nonterminal_executions(self) -> list[Execution]:
@@ -478,8 +488,8 @@ class Store:
         row = self._connect().execute(
             "SELECT report_payload_json FROM executions "
             "WHERE report_payload_json IS NOT NULL "
-            # rowid provides a stable ordering for back-to-back executions even when timestamps tie.
-            "ORDER BY rowid DESC LIMIT 1"
+            # Must reflect report attachment/update time, not execution creation/finish.
+            "ORDER BY report_attached_at DESC, rowid DESC LIMIT 1"
         ).fetchone()
         if row is None:
             return None
