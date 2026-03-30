@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from mail_controller.config import ConfigError, load_config
+
+
+def test_load_config_requires_shared_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MAIL_CONTROLLER_SHARED_SECRET", raising=False)
+
+    with pytest.raises(ConfigError, match="MAIL_CONTROLLER_SHARED_SECRET is required"):
+        load_config()
+
+
+def test_load_config_parses_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAIL_CONTROLLER_SHARED_SECRET", "topsecret")
+    monkeypatch.setenv("MAIL_CONTROLLER_STATE_DB", "/tmp/state.db")
+    monkeypatch.setenv("MAIL_CONTROLLER_RUNTIME_DIR", "/tmp/runtime")
+    monkeypatch.setenv("MAIL_CONTROLLER_CODEX_BIN", "/usr/local/bin/codex")
+    monkeypatch.setenv("MAIL_CONTROLLER_CODEX_SKILL_DIR", "/tmp/skills")
+    monkeypatch.setenv("MAIL_CONTROLLER_IMAP_HOST", "imap.example.com")
+    monkeypatch.setenv("MAIL_CONTROLLER_IMAP_PORT", "1993")
+    monkeypatch.setenv("MAIL_CONTROLLER_IMAP_USER", "imap-user")
+    monkeypatch.setenv("MAIL_CONTROLLER_IMAP_PASSWORD", "imap-pass")
+    monkeypatch.setenv("MAIL_CONTROLLER_IMAP_FOLDER", "Alerts")
+    monkeypatch.setenv("MAIL_CONTROLLER_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("MAIL_CONTROLLER_SMTP_PORT", "1465")
+    monkeypatch.setenv("MAIL_CONTROLLER_SMTP_USER", "smtp-user")
+    monkeypatch.setenv("MAIL_CONTROLLER_SMTP_PASSWORD", "smtp-pass")
+    monkeypatch.setenv("MAIL_CONTROLLER_SMTP_FROM", "bot@example.com")
+    monkeypatch.setenv("MAIL_CONTROLLER_ALLOWED_SENDERS", "a@example.com, b@example.com ,, c@example.com ")
+    monkeypatch.setenv("MAIL_CONTROLLER_SUBJECT_PREFIX", "[mail]")
+    monkeypatch.setenv("MAIL_CONTROLLER_POLL_INTERVAL_SECONDS", "45")
+    monkeypatch.setenv("MAIL_CONTROLLER_INTERRUPT_GRACE_SECONDS", "7.5")
+    monkeypatch.setenv("MAIL_CONTROLLER_INTERRUPT_HARD_STOP_SECONDS", "3.25")
+
+    config = load_config()
+
+    assert config.shared_secret == "topsecret"
+    assert config.state_db_path == Path("/tmp/state.db")
+    assert config.runtime_dir == Path("/tmp/runtime")
+    assert config.codex_bin == "/usr/local/bin/codex"
+    assert config.codex_skill_dir == Path("/tmp/skills")
+    assert config.imap_host == "imap.example.com"
+    assert config.imap_port == 1993
+    assert config.imap_user == "imap-user"
+    assert config.imap_password == "imap-pass"
+    assert config.imap_folder == "Alerts"
+    assert config.smtp_host == "smtp.example.com"
+    assert config.smtp_port == 1465
+    assert config.smtp_user == "smtp-user"
+    assert config.smtp_password == "smtp-pass"
+    assert config.smtp_from == "bot@example.com"
+    assert config.allowed_senders == {"a@example.com", "b@example.com", "c@example.com"}
+    assert config.subject_prefix == "[mail]"
+    assert config.poll_interval_seconds == 45
+    assert config.interrupt_grace_seconds == 7.5
+    assert config.interrupt_hard_stop_seconds == 3.25

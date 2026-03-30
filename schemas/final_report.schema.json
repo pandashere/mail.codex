@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "execution_status": {
+      "type": "string",
+      "enum": ["completed", "interrupted", "failed", "timed_out", "lost", "blocked"]
+    },
+    "report_source": {
+      "type": "string",
+      "enum": ["codex_final", "controller_fallback"]
+    },
+    "bootstrap_skill_loaded": {
+      "type": "boolean"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "current_task": {
+      "type": "string"
+    },
+    "current_session": {
+      "type": "string"
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "last_known_action": {
+      "type": "string"
+    },
+    "artifacts_or_changes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_recommended_action": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_attention": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "execution_status",
+    "report_source",
+    "bootstrap_skill_loaded",
+    "summary",
+    "current_task",
+    "current_session",
+    "cwd",
+    "last_known_action",
+    "artifacts_or_changes",
+    "next_recommended_action",
+    "needs_attention"
+  ],
+  "additionalProperties": false
+}
