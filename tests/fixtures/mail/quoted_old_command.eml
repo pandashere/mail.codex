@@ -1,0 +1,9 @@
+> [codex-command]
+> request-id: req-old
+> cmd: run
+> task: mail-controller
+> cwd: /tmp/mail-controller
+> token: s3cr3t
+> prompt:
+> start the task
+> [/codex-command]

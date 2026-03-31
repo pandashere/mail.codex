@@ -1,0 +1,5 @@
+[codex-command]
+request-id: req-100
+cmd: status
+token: s3cr3t
+[/codex-command]
