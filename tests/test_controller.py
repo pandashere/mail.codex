@@ -293,6 +293,8 @@ def test_resume_requires_bootstrap_skill_preflight(tmp_path):
     with pytest.raises(RuntimeError):
         controller.handle({"cmd": "resume", "session": "session-a", "prompt": "continue"})
     assert runner.resume_calls == 0
+    assert store.list_nonterminal_executions() == []
+    assert store.latest_execution_report() is None
 
 
 def test_start_failure_persists_failed_execution_report_and_clears_lock(tmp_path):
@@ -363,3 +365,20 @@ def test_duplicate_request_returns_cached_rejection_without_replaying(tmp_path):
     result = controller.handle_inbound(envelope, {"cmd": "run", "task": "new-task", "prompt": "do work"})
     assert result["status"] == "rejected"
     assert runner.start_calls == 0
+
+
+def test_inbound_runtime_failure_is_recorded_as_failed_not_rejected(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner(start_raises=True)
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {"source_type": "mail", "sender": "ops@example.com", "request_id": "req-700", "message_id": "msg-700"}
+
+    with pytest.raises(RuntimeError):
+        controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+
+    command = store.get_command(
+        store._connect().execute("SELECT command_id FROM commands WHERE request_id = ?", ("req-700",)).fetchone()[0]
+    )
+    assert command.status == "failed"
+    assert command.result_summary == {"status": "failed", "error": "start failed"}

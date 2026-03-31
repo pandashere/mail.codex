@@ -11,6 +11,7 @@ from mail_controller import bootstrap as bootstrap_module
 from mail_controller import context as context_module
 from mail_controller import reporting as reporting_module
 from mail_controller.config import Config, load_config
+from mail_controller.context import ExecutionContextPaths
 from mail_controller.store import Session, Store
 
 
@@ -142,10 +143,11 @@ class Controller:
             with self._command_scope(command.command_id):
                 result = self.handle(normalized.raw)
         except Exception as exc:
-            rejection = {"status": "rejected", "error": str(exc)}
+            terminal_status = self._command_terminal_status(exc)
+            rejection = {"status": terminal_status, "error": str(exc)}
             self.store.mark_command_finished(
                 command.command_id,
-                status="rejected",
+                status=terminal_status,
                 result_summary=rejection,
                 decision_reason=str(exc),
             )
@@ -461,18 +463,22 @@ class Controller:
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
         output_path = self._output_path_for_session(session.session_id)
+        context_paths = self._prepare_bootstrap_artifacts(
+            command=command,
+            task_name=task_name,
+            session=session,
+        )
         execution = self.store.create_execution(
             self._ensure_command_id(command),
             session.session_id,
         )
         self._set_execution_last_message_path(execution.execution_id, output_path)
-        self._prepare_bootstrap_artifacts(command=command, task_name=task_name, session=session)
 
         try:
             started = self.runner.start(
                 execution=execution,
                 session=session,
-                prompt=self._build_prompt(command, session),
+                prompt=self._build_prompt(command, context_paths),
                 schema_path=self.bootstrap.schema_path(),
                 output_path=output_path,
             )
@@ -527,18 +533,22 @@ class Controller:
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
         output_path = self._output_path_for_session(session.session_id)
+        context_paths = self._prepare_bootstrap_artifacts(
+            command=command,
+            task_name=task_name,
+            session=session,
+        )
         execution = self.store.create_execution(
             self._ensure_command_id(command),
             session.session_id,
         )
         self._set_execution_last_message_path(execution.execution_id, output_path)
-        self._prepare_bootstrap_artifacts(command=command, task_name=task_name, session=session)
 
         try:
             started = self.runner.resume(
                 execution=execution,
                 session=session,
-                prompt=self._build_prompt(command, session),
+                prompt=self._build_prompt(command, context_paths),
                 output_path=output_path,
             )
         except Exception as exc:
@@ -610,12 +620,12 @@ class Controller:
         command: _ParsedCommand,
         task_name: str,
         session: Session,
-    ) -> None:
+    ) -> ExecutionContextPaths:
         self.bootstrap.verify_skill_installed(
             self.config.codex_skill_dir,
             "mail-controller-execution",
         )
-        self.context.write_execution_context(
+        return self.context.write_execution_context(
             self._session_runtime_dir(session.session_id),
             {
                 "command": command.command,
@@ -623,24 +633,16 @@ class Controller:
                 "session": session.session_id,
                 "cwd": session.cwd,
                 "mode": "controller-driven",
-                "risk_flags": ["remote", "mail"],
+                "risk_flags": self._risk_flags_for_command(command.command),
                 "report_schema_path": str(self.bootstrap.schema_path()),
             },
         )
 
-    def _build_prompt(self, command: _ParsedCommand, session: Session) -> str:
-        paths = self.context.write_execution_context(
-            self._session_runtime_dir(session.session_id),
-            {
-                "command": command.command,
-                "task": self._task_name_and_cwd_for_session(session)[0],
-                "session": session.session_id,
-                "cwd": session.cwd,
-                "mode": "controller-driven",
-                "risk_flags": ["remote", "mail"],
-                "report_schema_path": str(self.bootstrap.schema_path()),
-            },
-        )
+    def _build_prompt(
+        self,
+        command: _ParsedCommand,
+        paths: ExecutionContextPaths,
+    ) -> str:
         preamble = self.bootstrap.build_bootstrap_prompt(
             skill_name="mail-controller-execution",
             execution_context_path=paths.execution_context_path,
@@ -787,6 +789,21 @@ class Controller:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _command_terminal_status(exc: Exception) -> str:
+        if isinstance(exc, (ValueError, ControllerError)):
+            return "rejected"
+        if isinstance(exc, RuntimeError) and str(exc) == "recovery_required":
+            return "rejected"
+        return "failed"
+
+    @staticmethod
+    def _risk_flags_for_command(command_name: str) -> list[str]:
+        flags = ["remote", "mail"]
+        if command_name in {"resume", "query", "force-resume"}:
+            flags.append("follow-up")
+        return flags
 
     @staticmethod
     def _report_to_dict(report: Any) -> dict[str, Any]:
