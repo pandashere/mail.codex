@@ -194,11 +194,22 @@ class Controller:
     def _status(self) -> dict[str, Any]:
         lock = self.store.get_runtime_lock()
         current_task = self.store.get_current_task()
+        active_cwd: str | None = None
+        if lock.active_session_id:
+            try:
+                active_cwd = self.store.get_session(lock.active_session_id).cwd
+            except ValueError:
+                active_cwd = None
+        if active_cwd is None and current_task is not None:
+            active_cwd = current_task.cwd
         return {
             "lock_state": lock.lock_state,
+            "busy": lock.lock_state != "idle",
             "active_execution_id": lock.active_execution_id,
             "active_session_id": lock.active_session_id,
+            "active_command_id": lock.active_command_id,
             "current_task": current_task.name if current_task else None,
+            "cwd": active_cwd,
         }
 
     def _list_sessions(self) -> dict[str, Any]:
