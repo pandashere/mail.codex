@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 from mail_controller.runner import CodexRunner
 
@@ -49,5 +50,20 @@ def test_interrupt_escalates_to_force_kill_when_child_ignores_sigint(
 
     handle = runner.start_fake_long_running([str(script)])
     outcome = runner.interrupt(handle, grace_seconds=0.1, hard_stop_seconds=0.1)
+
+    assert outcome.exit_reason == "force_killed"
+
+
+def test_interrupt_accepts_execution_refs_without_process_handle(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin=sys.executable, work_root=tmp_path)
+    script = Path(__file__).with_name("scripts") / "long_running_child.py"
+
+    handle = runner.start_fake_long_running([str(script)])
+    execution = SimpleNamespace(
+        pid=handle.pid,
+        process_group_id=handle.process_group_id,
+    )
+
+    outcome = runner.interrupt(execution, grace_seconds=0.1, hard_stop_seconds=0.1)
 
     assert outcome.exit_reason == "force_killed"

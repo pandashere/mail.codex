@@ -7,6 +7,7 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+import time
 from typing import Any
 
 
@@ -128,7 +129,7 @@ class CodexRunner:
 
     def interrupt(
         self,
-        handle: RunnerHandle,
+        handle: Any,
         grace_seconds: float,
         hard_stop_seconds: float,
     ) -> InterruptOutcome:
@@ -158,16 +159,45 @@ class CodexRunner:
             process_group_id=os.getpgid(process.pid),
         )
 
-    def _wait_dead(self, handle: RunnerHandle, timeout_seconds: float) -> bool:
-        try:
-            handle.process.wait(timeout=max(timeout_seconds, 0.0))
-            return True
-        except subprocess.TimeoutExpired:
-            return False
+    def _wait_dead(self, handle: Any, timeout_seconds: float) -> bool:
+        process = getattr(handle, "process", None)
+        if process is not None:
+            try:
+                process.wait(timeout=max(timeout_seconds, 0.0))
+                return True
+            except subprocess.TimeoutExpired:
+                return False
 
-    def _send_signal(self, handle: RunnerHandle, signum: signal.Signals) -> None:
+        pid = getattr(handle, "pid", None)
+        if pid is None:
+            return True
+        pid_int = int(pid)
+        deadline = time.monotonic() + max(timeout_seconds, 0.0)
+        while time.monotonic() < deadline:
+            if self._waitpid_dead(pid_int):
+                return True
+            if not self._pid_is_alive(pid_int):
+                return True
+            time.sleep(0.01)
+        return self._waitpid_dead(pid_int) or not self._pid_is_alive(pid_int)
+
+    def _pid_is_alive(self, pid: int) -> bool:
         try:
-            os.killpg(handle.process_group_id, signum)
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def _waitpid_dead(self, pid: int) -> bool:
+        try:
+            waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return False
+        return waited_pid == pid
+
+    def _send_signal(self, handle: Any, signum: signal.Signals) -> None:
+        try:
+            os.killpg(int(getattr(handle, "process_group_id")), signum)
         except ProcessLookupError:
             return
 
