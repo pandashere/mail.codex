@@ -16,7 +16,7 @@ def verify_skill_installed(skill_dir: Path, skill_name: str) -> Path:
         "report_schema_path",
         "matches the report schema exactly",
         "Do not add extra fields",
-        "bootstrap_skill_loaded",
+        "bootstrap_skill_loaded=true",
     ]
     if any(marker not in content for marker in required_markers):
         raise RuntimeError(f"invalid skill contract: {skill_name}")

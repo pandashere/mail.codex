@@ -89,3 +89,25 @@ def test_verify_skill_contract_accepts_valid_skill(tmp_path: Path):
 
     skill_path = verify_skill_installed(tmp_path, "mail-controller-execution")
     assert skill_path == skill_dir / "SKILL.md"
+
+
+def test_verify_skill_contract_rejects_false_bootstrap_ack(tmp_path: Path):
+    skill_dir = tmp_path / "mail-controller-execution"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "\n".join(
+            [
+                "checkpoint",
+                "final JSON report referencing execution_context.json and task_context.md",
+                "execution_context.json",
+                "task_context.md",
+                "report_schema_path",
+                "matches the report schema exactly",
+                "Do not add extra fields",
+                "bootstrap_skill_loaded=false",
+            ]
+        )
+    )
+
+    with pytest.raises(RuntimeError):
+        verify_skill_installed(tmp_path, "mail-controller-execution")
