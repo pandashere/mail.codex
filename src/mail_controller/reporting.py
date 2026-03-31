@@ -10,6 +10,11 @@ _VALID_EXECUTION_STATUSES = set(FINAL_REPORT_ENUMS["execution_status"])
 _EXIT_REASON_STATUS_MAP = {
     "force_killed": "interrupted",
 }
+_RECOVERY_REASON_STATUS_MAP = {
+    "process_missing": "lost",
+    "process_killed": "interrupted",
+    "stale_running_lock": "lost",
+}
 
 
 def normalize_execution_status(exit_reason: str) -> str:
@@ -46,6 +51,25 @@ def build_fallback_report(
             "current_session": current_session,
             "cwd": cwd,
             "last_known_action": last_known_action,
+            "artifacts_or_changes": [],
+            "next_recommended_action": [],
+            "needs_attention": True,
+        }
+    )
+
+
+def build_recovery_report(execution: object, *, reason: str) -> FinalReport:
+    execution_status = _RECOVERY_REASON_STATUS_MAP.get(reason, "lost")
+    return FinalReport.from_dict(
+        {
+            "execution_status": execution_status,
+            "report_source": "controller_fallback",
+            "bootstrap_skill_loaded": True,
+            "summary": f"controller recovery report ({reason})",
+            "current_task": str(getattr(execution, "task_name", "")),
+            "current_session": str(getattr(execution, "session_id", "")),
+            "cwd": str(getattr(execution, "cwd", "")),
+            "last_known_action": reason,
             "artifacts_or_changes": [],
             "next_recommended_action": [],
             "needs_attention": True,

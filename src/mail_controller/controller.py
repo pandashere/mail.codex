@@ -376,13 +376,7 @@ class Controller:
 
     def _recover_and_clear(self, execution: _ExecutionRef, *, reason: str) -> dict[str, Any]:
         report = self._report_to_dict(
-            self.reporting.build_fallback_report(
-                execution_status="lost",
-                current_task=execution.task_name,
-                current_session=execution.session_id,
-                cwd=execution.cwd,
-                last_known_action=reason,
-            )
+            self.reporting.build_recovery_report(execution, reason=reason)
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
         self.store.attach_report(execution.execution_id, report)
@@ -403,12 +397,9 @@ class Controller:
         if self.runner.process_is_alive(execution):
             return
         report = self._report_to_dict(
-            self.reporting.build_fallback_report(
-                execution_status="lost",
-                current_task=execution.task_name,
-                current_session=execution.session_id,
-                cwd=execution.cwd,
-                last_known_action="stale_running_lock",
+            self.reporting.build_recovery_report(
+                execution,
+                reason="stale_running_lock",
             )
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})

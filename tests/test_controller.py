@@ -81,14 +81,13 @@ def test_status_and_listing_commands_do_not_require_idle_lock(tmp_path):
     assert len(controller.handle({"cmd": "list-sessions"})["sessions"]) == 1
 
 
-def test_resume_without_session_uses_latest_session_of_current_task(tmp_path):
+def test_resume_with_task_uses_latest_session_of_that_task(tmp_path):
     store = make_store(tmp_path)
     store.create_task("task-a", "/tmp/task-a")
-    store.set_current_task("task-a")
     store.create_session("session-a", "task-a", "/tmp/task-a")
     controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
 
-    resolved = controller.resolve_followup_target({"cmd": "resume"})
+    resolved = controller.resolve_followup_target({"cmd": "resume", "task": "task-a"})
     assert resolved.session_id == "session-a"
 
 
@@ -196,20 +195,24 @@ def test_recover_clears_lost_lock_when_process_is_gone(tmp_path):
     runner = FakeRunner(process_is_alive=False)
     controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
 
-    controller.handle({"cmd": "recover"})
+    result = controller.handle({"cmd": "recover"})
     assert store.get_runtime_lock().lock_state == "idle"
-    assert store.execution_reports_for(execution_id)
+    report = store.execution_reports_for(execution_id)[-1]
+    assert report == result["final_report"]
+    assert report["summary"] == "controller recovery report (process_missing)"
 
 
 def test_automatic_stale_lock_reconciliation_clears_dead_running_lock(tmp_path):
     store = make_store(tmp_path)
-    seed_active_execution(store, request_id="req-stale", lock_state="running")
+    execution_id = seed_active_execution(store, request_id="req-stale", lock_state="running")
     runner = FakeRunner(process_is_alive=False)
     controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
 
     controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
     assert store.get_runtime_lock().lock_state == "running"
     assert runner.start_calls == 1
+    report = store.execution_reports_for(execution_id)[-1]
+    assert report["summary"] == "controller recovery report (stale_running_lock)"
 
 
 def test_recover_clears_lost_lock_when_process_can_be_killed(tmp_path):
@@ -218,9 +221,11 @@ def test_recover_clears_lost_lock_when_process_can_be_killed(tmp_path):
     runner = FakeRunner(process_is_alive=True, kill_succeeds=True)
     controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
 
-    controller.handle({"cmd": "recover"})
+    result = controller.handle({"cmd": "recover"})
     assert store.get_runtime_lock().lock_state == "idle"
-    assert store.execution_reports_for(execution_id)
+    report = store.execution_reports_for(execution_id)[-1]
+    assert report == result["final_report"]
+    assert report["summary"] == "controller recovery report (process_killed)"
 
 
 def test_failed_reconciliation_returns_recovery_required(tmp_path):
