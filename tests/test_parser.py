@@ -209,6 +209,48 @@ def test_reject_sent_from_staging_before_envelope():
         )
 
 
+def test_reject_sent_from_my_desk_before_envelope():
+    payload = (
+        "Sent from my desk\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-502\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
+def test_reject_get_outlook_staging_before_envelope():
+    payload = (
+        "Get Outlook for staging rollout\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-503\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
 @pytest.mark.parametrize(
     "footer",
     [
