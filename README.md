@@ -29,6 +29,20 @@ pytest tests/test_cli_smoke.py -q
 
 After installing in editable mode or running `pip install -e .[dev]`, simply rerun the same command inside the activated `.venv`.
 
+## End-to-end acceptance test
+
+The acceptance flow test covers run/query behavior and quoted-command rejection through the service harness:
+
+```bash
+pytest tests/test_e2e_mail_flow.py -q
+```
+
+## Operations guide
+
+For required environment variables and recovery workflow, see:
+
+- `docs/operations/email-setup.md`
+
 ## CLI usage
 
 After installing the package via `pip install -e .[dev]`, you can run the CLI script:

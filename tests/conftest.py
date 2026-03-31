@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from email.message import EmailMessage
 from pathlib import Path
+import re
 from types import SimpleNamespace
 import textwrap
 
@@ -9,7 +10,7 @@ import pytest
 
 from mail_controller.config import Config
 from mail_controller.controller import Controller
-from mail_controller.parser import parse_email_command
+from mail_controller.parser import ParseError, parse_email_command
 from mail_controller.service import MailControllerService
 from mail_controller.store import Store
 
@@ -135,14 +136,24 @@ class _HarnessEmailAdapter:
 
     def enqueue(self, *, body: str, sender: str, subject: str) -> None:
         normalized_body = textwrap.dedent(body).strip()
-        parsed = parse_email_command(
-            raw_text=normalized_body,
-            sender=sender,
-            subject=subject,
-            allowlisted_senders=set(self.config.allowed_senders),
-            subject_prefix=self.config.subject_prefix,
-            shared_secret=self.config.shared_secret,
-        )
+        try:
+            parsed = parse_email_command(
+                raw_text=normalized_body,
+                sender=sender,
+                subject=subject,
+                allowlisted_senders=set(self.config.allowed_senders),
+                subject_prefix=self.config.subject_prefix,
+                shared_secret=self.config.shared_secret,
+            )
+        except ParseError as exc:
+            request_id = _best_effort_request_id(normalized_body)
+            self.send_reply(
+                to_address=sender,
+                subject=f"{self.config.subject_prefix} rejected",
+                body=f"rejected: {exc}",
+                request_id=request_id,
+            )
+            return
         self._messages.append(
             SimpleNamespace(
                 envelope={
@@ -245,18 +256,45 @@ class _HarnessBootstrap:
 
 
 class ServiceHarness:
-    def __init__(self, service: MailControllerService, email_adapter: _HarnessEmailAdapter, smtp: FakeSmtpClient, controller: _HarnessController) -> None:
+    def __init__(
+        self,
+        service: MailControllerService,
+        email_adapter: _HarnessEmailAdapter,
+        smtp: FakeSmtpClient,
+        controller: _HarnessController,
+        store: Store,
+    ) -> None:
         self.service = service
         self.email_adapter = email_adapter
         self.smtp = smtp
         self.controller = controller
+        self.store = store
 
-    def process_mail(self, body: str, *, sender: str, subject: str) -> None:
+    def process_mail(self, body: str, sender: str = "ops@example.com", subject: str = "[codex] command") -> str:
         self.email_adapter.enqueue(body=body, sender=sender, subject=subject)
         self.service.poll_once()
+        message = self.smtp.sent_messages[-1]
+        return f"{message.get('Subject', '')}\n\n{message.get_content()}"
 
     def drain_running_executions(self) -> None:
         self.service.drain_running_executions()
+
+    def process_mail_and_drain(
+        self,
+        body: str,
+        sender: str = "ops@example.com",
+        subject: str = "[codex] command",
+    ) -> list[str]:
+        accepted = self.process_mail(body, sender=sender, subject=subject)
+        self.drain_running_executions()
+        return [accepted, *[message.get_content() for message in self.smtp.sent_messages[-1:]]]
+
+
+def _best_effort_request_id(body: str) -> str | None:
+    match = re.search(r"^\s*request-id:\s*(\S+)\s*$", body, flags=re.IGNORECASE | re.MULTILINE)
+    if match:
+        return match.group(1)
+    return None
 
 
 @pytest.fixture
@@ -286,4 +324,5 @@ def service_harness(tmp_path: Path) -> ServiceHarness:
         email_adapter=email_adapter,
         smtp=smtp,
         controller=wrapped_controller,
+        store=store,
     )

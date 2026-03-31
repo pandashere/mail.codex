@@ -3,7 +3,7 @@ from __future__ import annotations
 from email.message import EmailMessage
 
 from mail_controller.email_adapter import EmailAdapter
-from conftest import FakeImapClient
+from tests.conftest import FakeImapClient
 
 
 def test_poll_once_returns_only_valid_command_messages(fake_imap, fake_smtp, config):
