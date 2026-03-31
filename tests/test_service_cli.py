@@ -50,6 +50,27 @@ def test_service_sends_terminal_report_reply(service_harness):
     assert any("report_source" in message.get_content() for message in service_harness.smtp.sent_messages)
 
 
+def test_service_marks_processed_command_mail_seen(service_harness):
+    service_harness.email_adapter.enqueue(
+        body="""
+        [codex-command]
+        request-id: req-302
+        cmd: status
+        token: s3cr3t
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] status",
+    )
+
+    service_harness.service.poll_once()
+    first_count = len(service_harness.smtp.sent_messages)
+    service_harness.service.poll_once()
+
+    assert service_harness.email_adapter.marked_uids == ["uid-req-302"]
+    assert len(service_harness.smtp.sent_messages) == first_count
+
+
 @pytest.mark.parametrize("error", [ControllerBusyError("busy"), RuntimeError("recovery_required")])
 def test_service_sends_reject_reply_on_busy_or_recovery_required(service_harness, error):
     service_harness.controller.force_error = error

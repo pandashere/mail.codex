@@ -27,4 +27,5 @@ Requirements:
 - Read the JSON Schema file at `report_schema_path` and follow it as the source of truth.
 - The final JSON report must match the report schema exactly (no extra fields, no missing required fields).
 - Do not add extra fields. The validator rejects any unexpected keys.
+- Treat `bootstrap_skill_loaded=true` as a required bootstrap marker.
 - Include `"bootstrap_skill_loaded": true` in the final JSON report.

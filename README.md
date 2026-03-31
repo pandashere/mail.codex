@@ -37,6 +37,25 @@ For operational setup, required environment, and recovery workflow, see:
 
 - `docs/operations/email-setup.md`
 
+Provider-specific `.env` templates live under:
+
+- `docs/operations/providers/`
+
+Recommended with the current implementation:
+
+- `qq-mail.env.example`
+- `netease-163.env.example`
+- `netease-126.env.example`
+- `gmail.env.example`
+- `yahoo.env.example`
+
+Reference-only templates:
+
+- `outlook.env.example`
+- `icloud.env.example`
+
+The current service uses `SMTP_SSL`, so providers that expect `587 + STARTTLS` are documented, but not the best first choice without a small SMTP transport change.
+
 ## CLI usage
 
 After installing the package via `pip install -e .[dev]`, you can run:

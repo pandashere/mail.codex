@@ -9,7 +9,12 @@ import re
 from typing import Any
 
 from mail_controller.config import Config
-from mail_controller.parser import ParseError, parse_email_command
+from mail_controller.parser import (
+    ENVELOPE_START,
+    ParseError,
+    extract_first_nonempty_plaintext_block,
+    parse_email_command,
+)
 
 
 _REQUEST_ID_RE = re.compile(r"^\s*request-id:\s*(\S+)\s*$", re.IGNORECASE | re.MULTILINE)
@@ -52,16 +57,21 @@ class EmailAdapter:
                 raw = self._fetch_rfc822(uid)
             except TransportError:
                 continue
+            message = BytesParser(policy=policy.default).parsebytes(raw)
+            plaintext = self._extract_plaintext(message)
+            if not self._has_top_level_envelope(plaintext):
+                continue
             try:
-                parsed = self._parse_if_command(raw, uid)
+                parsed = self._parse_if_command(message, plaintext, uid)
             except ParseError as exc:
-                if self._should_reject_parse_error(raw):
+                if self._should_reject_parse_error(message):
                     self.send_reply(
-                        to_address=self._extract_sender(raw),
+                        to_address=parseaddr(message.get("From", ""))[1],
                         subject=f"{self.config.subject_prefix} rejected",
                         body=f"rejected: {exc}",
-                        request_id=self._best_effort_request_id(raw),
+                        request_id=self._best_effort_request_id(plaintext),
                     )
+                    self.mark_seen(uid)
                 continue
             messages.append(parsed)
         return messages
@@ -77,12 +87,11 @@ class EmailAdapter:
             message.set_content(body)
         self.smtp.send_message(message)
 
-    def _parse_if_command(self, raw: bytes, uid: bytes) -> InboundMessage:
-        message = BytesParser(policy=policy.default).parsebytes(raw)
+    def _parse_if_command(self, message: EmailMessage, plaintext: str, uid: bytes) -> InboundMessage:
         sender = parseaddr(message.get("From", ""))[1]
         subject = message.get("Subject", "")
         parsed = parse_email_command(
-            raw_text=self._extract_plaintext(message),
+            raw_text=plaintext,
             sender=sender,
             subject=subject,
             allowlisted_senders=set(self.config.allowed_senders),
@@ -95,6 +104,7 @@ class EmailAdapter:
                 "sender": sender,
                 "request_id": parsed.request_id,
                 "message_id": self._message_id(message, uid),
+                "imap_uid": uid.decode(errors="ignore"),
             },
             subject=subject,
             parsed_command=parsed.to_dict(),
@@ -109,13 +119,8 @@ class EmailAdapter:
                 return part[1]
         raise TransportError(f"missing RFC822 payload for uid={uid.decode(errors='ignore')}")
 
-    def _extract_sender(self, raw: bytes) -> str:
-        message = BytesParser(policy=policy.default).parsebytes(raw)
-        return parseaddr(message.get("From", ""))[1]
-
-    def _best_effort_request_id(self, raw: bytes) -> str | None:
-        message = BytesParser(policy=policy.default).parsebytes(raw)
-        match = _REQUEST_ID_RE.search(self._extract_plaintext(message))
+    def _best_effort_request_id(self, plaintext: str) -> str | None:
+        match = _REQUEST_ID_RE.search(plaintext)
         if match:
             return match.group(1)
         return None
@@ -134,13 +139,15 @@ class EmailAdapter:
             return ""
         return message.get_content()
 
-    def _should_reject_parse_error(self, raw: bytes) -> bool:
-        message = BytesParser(policy=policy.default).parsebytes(raw)
+    def _should_reject_parse_error(self, message: EmailMessage) -> bool:
         sender = parseaddr(message.get("From", ""))[1]
         if sender not in self.config.allowed_senders:
             return False
-        subject = message.get("Subject", "")
-        plaintext = self._extract_plaintext(message)
-        if self.config.subject_prefix in subject:
-            return True
-        return "[codex-command]" in plaintext.lower()
+        return True
+
+    def _has_top_level_envelope(self, plaintext: str) -> bool:
+        first_block = extract_first_nonempty_plaintext_block(plaintext).lstrip()
+        return first_block.startswith(ENVELOPE_START)
+
+    def mark_seen(self, imap_uid: str) -> None:
+        self.imap.store(imap_uid, "+FLAGS.SILENT", "(\\Seen)")

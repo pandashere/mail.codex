@@ -44,6 +44,7 @@ class MailControllerService:
                     body=self.reporting.render_reject(exc),
                     request_id=str(envelope["request_id"]),
                 )
+                self._mark_message_seen(envelope)
                 continue
 
             command_name = self._command_name(parsed_command)
@@ -54,6 +55,7 @@ class MailControllerService:
                     body=self.reporting.render_reply(result["final_report"]),
                     request_id=str(envelope["request_id"]),
                 )
+                self._mark_message_seen(envelope)
                 continue
 
             self.email_adapter.send_reply(
@@ -62,6 +64,7 @@ class MailControllerService:
                 body=self.reporting.render_ack(result),
                 request_id=str(envelope["request_id"]),
             )
+            self._mark_message_seen(envelope)
 
     def drain_running_executions(self) -> None:
         for execution in self.store.list_nonterminal_executions():
@@ -103,6 +106,14 @@ class MailControllerService:
     def _command_name(parsed_command: dict[str, Any]) -> str:
         command_name = str(parsed_command.get("cmd", "")).strip()
         return command_name or "run"
+
+    def _mark_message_seen(self, envelope: dict[str, Any]) -> None:
+        imap_uid = envelope.get("imap_uid")
+        if imap_uid is None:
+            return
+        mark_seen = getattr(self.email_adapter, "mark_seen", None)
+        if callable(mark_seen):
+            mark_seen(str(imap_uid))
 
 
 def build_service(config: Config) -> MailControllerService:

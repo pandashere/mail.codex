@@ -45,6 +45,7 @@ class FakeImapClient:
     def __init__(self, messages: dict[bytes, bytes]) -> None:
         self._messages = messages
         self._selected_folder: str | None = None
+        self._seen_uids: set[bytes] = set()
 
     @classmethod
     def from_messages(
@@ -81,7 +82,7 @@ class FakeImapClient:
         del charset, criteria
         if self._selected_folder is None:
             raise AssertionError("select() must be called before search()")
-        uids = b" ".join(self._messages.keys())
+        uids = b" ".join(uid for uid in self._messages.keys() if uid not in self._seen_uids)
         return "OK", [uids]
 
     def fetch(self, uid: bytes, query: str) -> tuple[str, list[tuple[bytes, bytes]]]:
@@ -89,6 +90,15 @@ class FakeImapClient:
         if uid not in self._messages:
             return "NO", []
         return "OK", [(b"RFC822", self._messages[uid])]
+
+    def store(self, uid: str | bytes, command: str, flags: str) -> tuple[str, list[bytes | None]]:
+        del flags
+        uid_bytes = uid if isinstance(uid, bytes) else uid.encode()
+        if command.startswith("+FLAGS"):
+            self._seen_uids.add(uid_bytes)
+        elif command.startswith("-FLAGS"):
+            self._seen_uids.discard(uid_bytes)
+        return "OK", [None]
 
 
 class FakeSmtpClient:
@@ -133,6 +143,8 @@ class _HarnessEmailAdapter:
         self.config = config
         self.smtp = smtp
         self._messages: list[SimpleNamespace] = []
+        self._seen_uids: set[str] = set()
+        self.marked_uids: list[str] = []
 
     def enqueue(self, *, body: str, sender: str, subject: str) -> None:
         normalized_body = textwrap.dedent(body).strip()
@@ -161,15 +173,18 @@ class _HarnessEmailAdapter:
                     "sender": sender,
                     "request_id": parsed.request_id,
                     "message_id": f"msg-{parsed.request_id}",
+                    "imap_uid": f"uid-{parsed.request_id}",
                 },
                 parsed_command=parsed.to_dict(),
             )
         )
 
     def poll_once(self) -> list[SimpleNamespace]:
-        messages = list(self._messages)
-        self._messages.clear()
-        return messages
+        return [
+            message
+            for message in self._messages
+            if str(message.envelope["imap_uid"]) not in self._seen_uids
+        ]
 
     def send_reply(self, *, to_address: str, subject: str, body: str, request_id: str | None = None) -> None:
         message = EmailMessage()
@@ -181,6 +196,10 @@ class _HarnessEmailAdapter:
         else:
             message.set_content(body)
         self.smtp.send_message(message)
+
+    def mark_seen(self, imap_uid: str) -> None:
+        self._seen_uids.add(imap_uid)
+        self.marked_uids.append(imap_uid)
 
 
 class _HarnessController:
