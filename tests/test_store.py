@@ -383,6 +383,38 @@ def test_latest_execution_report_prefers_existing_live_report_on_attached_at_tie
     assert store.latest_execution_report()["summary"] == "live-report"
 
 
+def test_latest_execution_report_prefers_later_attachment_on_same_timestamp_tie(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    times = iter(
+        [
+            "2026-01-01T00:00:00+00:00",  # cmd1
+            "2026-01-01T00:00:01+00:00",  # exec1 started_at
+            "2026-01-01T00:00:02+00:00",  # cmd2
+            "2026-01-01T00:00:03+00:00",  # exec2 started_at
+            "2026-01-01T00:00:05+00:00",  # exec2 report attaches first
+            "2026-01-01T00:00:05+00:00",  # exec1 report attaches second, same timestamp
+        ]
+    )
+    store._now = lambda: next(times)  # type: ignore[method-assign]
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-tie-1", "msg-tie-1", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-tie-2", "msg-tie-2", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+
+    store.attach_report(exec2.execution_id, {"report_source": "controller_fallback", "summary": "first-attached"})
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "second-attached"})
+
+    assert store.latest_execution_report()["summary"] == "second-attached"
+
+
 def test_initialize_normalizes_pre_source_priority_rows_for_tie_breaking(tmp_path: Path):
     db_path = tmp_path / "legacy-reports.db"
     with sqlite3.connect(db_path) as conn:

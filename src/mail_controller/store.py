@@ -573,7 +573,8 @@ class Store:
             "LEFT JOIN executions ON executions.execution_id = execution_reports.execution_id "
             "ORDER BY execution_reports.attached_at DESC, "
             "execution_reports.source_priority DESC, "
-            "executions.started_at DESC, "
+            "CASE WHEN execution_reports.source_priority = 1 THEN execution_reports.report_id ELSE 0 END DESC, "
+            "CASE WHEN execution_reports.source_priority = 0 THEN executions.started_at ELSE '' END DESC, "
             "execution_reports.report_id DESC "
             "LIMIT 1"
         ).fetchone()
