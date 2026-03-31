@@ -44,7 +44,7 @@ def parse_email_command(
         raise ParseError("missing command envelope")
 
     fields = parse_key_value_block(first_block)
-    token = _require_field(fields, "token")
+    token = _require_field(fields, "token", strip=False)
     if token != shared_secret:
         raise ParseError("invalid token")
 
@@ -56,25 +56,25 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
     normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     lines = normalized.split("\n")
 
-    blocks: list[list[str]] = []
-    current_block: list[str] = []
-    for line in lines:
+    first_block_start = None
+    for index, line in enumerate(lines):
         if not line.strip():
-            if current_block:
-                blocks.append(current_block)
-                current_block = []
             continue
-        current_block.append(line)
-    if current_block:
-        blocks.append(current_block)
-
-    for block in blocks:
-        unquoted = [line for line in block if not _is_quoted_line(line)]
-        if not unquoted:
+        if _is_quoted_line(line):
             continue
-        return "\n".join(unquoted)
+        first_block_start = index
+        break
 
-    return ""
+    if first_block_start is None:
+        return ""
+
+    block_lines: list[str] = []
+    for line in lines[first_block_start:]:
+        block_lines.append(line)
+        if line.strip() == ENVELOPE_END:
+            break
+
+    return "\n".join(block_lines)
 
 
 def reject_unknown_fields(fields: dict[str, str], allowed: set[str]) -> None:
@@ -96,27 +96,32 @@ def parse_key_value_block(block: str) -> dict[str, str]:
     found_end = False
 
     for raw_line in lines[1:]:
-        line = raw_line.strip()
-        if not line:
+
+        line = raw_line.rstrip("\r")
+        stripped = line.strip()
+        if not stripped:
             if current_key is not None:
-                current_value_lines.append("")
+                current_value_lines.append(line)
             continue
-        if line == ENVELOPE_END:
+        if stripped == ENVELOPE_END:
             found_end = True
             break
 
-        if current_key != "prompt" and ":" in line:
-            key_part, remainder = line.split(":", 1)
-            candidate = key_part.strip().lower()
-            if not candidate:
-                raise ParseError("empty field name")
-            _flush_field(fields, current_key, current_value_lines)
-            current_key = candidate
-            current_value_lines = []
-            remainder = remainder.strip()
-            if remainder:
-                current_value_lines.append(remainder)
-            continue
+        if current_key != "prompt":
+            candidate_line = line.lstrip()
+            if ":" in candidate_line:
+                key_part, remainder = candidate_line.split(":", 1)
+                candidate = key_part.strip().lower()
+                if not candidate:
+                    raise ParseError("empty field name")
+                _flush_field(fields, current_key, current_value_lines)
+                current_key = candidate
+                current_value_lines = []
+                if candidate == "token" and remainder.startswith(" "):
+                    remainder = remainder[1:]
+                if remainder:
+                    current_value_lines.append(remainder)
+                continue
 
         if current_key is None:
             raise ParseError("malformed command envelope")
@@ -138,7 +143,7 @@ def validate_command_fields(fields: dict[str, str]) -> ParsedCommand:
     command = parts[0]
     command_args = tuple(parts[1:])
 
-    prompt = fields.get("prompt", "").rstrip()
+    prompt = fields.get("prompt", "")
 
     return ParsedCommand(
         request_id=request_id,
@@ -158,15 +163,26 @@ def _flush_field(
 ) -> None:
     if not current_key:
         return
-    value = "\n".join(current_value_lines).strip()
+    raw_value = "\n".join(current_value_lines)
+    if current_key in {"prompt", "token"}:
+        value = raw_value
+    else:
+        value = raw_value.strip()
     fields[current_key] = value
 
 
-def _require_field(fields: dict[str, str], name: str) -> str:
+def _require_field(fields: dict[str, str], name: str, *, strip: bool = True) -> str:
     value = fields.get(name)
-    if not value:
+    if value is None:
         raise ParseError(f"{name} is required")
-    return value.strip()
+    if strip:
+        normalized = value.strip()
+        if not normalized:
+            raise ParseError(f"{name} is required")
+        return normalized
+    if value == "":
+        raise ParseError(f"{name} is required")
+    return value
 
 
 def _optional_field(fields: dict[str, str], name: str) -> str | None:

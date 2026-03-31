@@ -56,3 +56,48 @@ def test_reject_unknown_extra_fields():
             subject_prefix="[codex]",
             shared_secret="s3cr3t",
         )
+
+
+def test_prompt_preserves_blank_lines_indentation_and_quoted_lines():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-102\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "line one\n"
+        "\n"
+        "    indented line\n"
+        "> quoted line\n"
+        "| pipe line\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    expected_prompt = "line one\n\n    indented line\n> quoted line\n| pipe line"
+    assert parsed.prompt == expected_prompt
+
+
+def test_token_matching_requires_exact_text():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-103\n"
+        "cmd: status\n"
+        "token:  s3cr3t  \n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
