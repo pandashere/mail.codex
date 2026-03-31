@@ -367,7 +367,20 @@ def test_duplicate_request_returns_cached_rejection_without_replaying(tmp_path):
     assert runner.start_calls == 0
 
 
-def test_inbound_runtime_failure_is_recorded_as_failed_not_rejected(tmp_path):
+def test_running_lock_with_missing_execution_fails_closed(tmp_path):
+    store = make_store(tmp_path)
+    execution_id = seed_active_execution(store, request_id="req-missing-exec", lock_state="running")
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM executions WHERE execution_id = ?", (execution_id,))
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    with pytest.raises(ControllerBusyError):
+        controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
+    assert store.get_runtime_lock().lock_state == "running"
+
+
+def test_inbound_runtime_failure_is_recorded_as_rejected_for_replay(tmp_path):
     store = make_store(tmp_path)
     store.create_task("task-a", "/tmp/task-a")
     runner = FakeRunner(start_raises=True)
@@ -380,5 +393,5 @@ def test_inbound_runtime_failure_is_recorded_as_failed_not_rejected(tmp_path):
     command = store.get_command(
         store._connect().execute("SELECT command_id FROM commands WHERE request_id = ?", ("req-700",)).fetchone()[0]
     )
-    assert command.status == "failed"
-    assert command.result_summary == {"status": "failed", "error": "start failed"}
+    assert command.status == "rejected"
+    assert command.result_summary == {"status": "rejected", "error": "start failed"}

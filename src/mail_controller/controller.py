@@ -143,11 +143,10 @@ class Controller:
             with self._command_scope(command.command_id):
                 result = self.handle(normalized.raw)
         except Exception as exc:
-            terminal_status = self._command_terminal_status(exc)
-            rejection = {"status": terminal_status, "error": str(exc)}
+            rejection = {"status": "rejected", "error": str(exc)}
             self.store.mark_command_finished(
                 command.command_id,
-                status=terminal_status,
+                status="rejected",
                 result_summary=rejection,
                 decision_reason=str(exc),
             )
@@ -400,7 +399,6 @@ class Controller:
             return
         execution = self._active_execution_ref()
         if execution is None:
-            self.store.clear_lock()
             return
         if self.runner.process_is_alive(execution):
             return
@@ -800,14 +798,6 @@ class Controller:
             return None
         text = str(value).strip()
         return text or None
-
-    @staticmethod
-    def _command_terminal_status(exc: Exception) -> str:
-        if isinstance(exc, (ValueError, ControllerError)):
-            return "rejected"
-        if isinstance(exc, RuntimeError) and str(exc) == "recovery_required":
-            return "rejected"
-        return "failed"
 
     @staticmethod
     def _risk_flags_for_command(command_name: str) -> list[str]:
