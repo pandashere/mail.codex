@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+from mail_controller.store import Store
+
+
+@dataclass(frozen=True)
+class FakeStartResult:
+    started: bool
+    codex_thread_id: str
+    pid: int
+    process_group_id: int
+
+
+@dataclass(frozen=True)
+class FakeInterruptOutcome:
+    exit_reason: str
+
+
+class FakeRunner:
+    def __init__(
+        self,
+        *,
+        process_is_alive: bool = True,
+        kill_succeeds: bool = True,
+        interrupt_exit_reason: str = "interrupted",
+        started_thread_id: str = "thread-fake",
+        start_succeeds: bool = True,
+        resume_succeeds: bool | None = None,
+        start_raises: bool = False,
+        resume_raises: bool = False,
+    ) -> None:
+        self.process_is_alive_value = process_is_alive
+        self.kill_succeeds = kill_succeeds
+        self.interrupt_exit_reason = interrupt_exit_reason
+        self.started_thread_id = started_thread_id
+        self.start_succeeds = start_succeeds
+        self.resume_succeeds = start_succeeds if resume_succeeds is None else resume_succeeds
+        self.start_raises = start_raises
+        self.resume_raises = resume_raises
+
+        self.start_calls = 0
+        self.resume_calls = 0
+        self.interrupt_calls = 0
+        self.kill_orphan_calls = 0
+
+    def start(self, *, execution: object, session: object, prompt: str, schema_path: Path, output_path: Path) -> FakeStartResult:
+        del execution, session, prompt, schema_path, output_path
+        self.start_calls += 1
+        if self.start_raises:
+            raise RuntimeError("start failed")
+        if not self.start_succeeds:
+            return FakeStartResult(
+                started=False,
+                codex_thread_id=self.started_thread_id,
+                pid=111,
+                process_group_id=222,
+            )
+        return FakeStartResult(
+            started=True,
+            codex_thread_id=self.started_thread_id,
+            pid=111,
+            process_group_id=222,
+        )
+
+    def resume(self, *, execution: object, session: object, prompt: str, output_path: Path) -> FakeStartResult:
+        del execution, session, prompt, output_path
+        self.resume_calls += 1
+        if self.resume_raises:
+            raise RuntimeError("resume failed")
+        if not self.resume_succeeds:
+            return FakeStartResult(
+                started=False,
+                codex_thread_id=self.started_thread_id,
+                pid=333,
+                process_group_id=444,
+            )
+        return FakeStartResult(
+            started=True,
+            codex_thread_id=self.started_thread_id,
+            pid=333,
+            process_group_id=444,
+        )
+
+    def interrupt(self, execution: object, grace_seconds: float, hard_stop_seconds: float) -> FakeInterruptOutcome:
+        del execution, grace_seconds, hard_stop_seconds
+        self.interrupt_calls += 1
+        return FakeInterruptOutcome(exit_reason=self.interrupt_exit_reason)
+
+    def process_is_alive(self, execution: object) -> bool:
+        del execution
+        return self.process_is_alive_value
+
+    def kill_orphan(self, execution: object) -> bool:
+        del execution
+        self.kill_orphan_calls += 1
+        return self.kill_succeeds
+
+
+class FakeBootstrap:
+    def __init__(self, *, skill_missing: bool = False) -> None:
+        self.skill_missing = skill_missing
+        self.verify_calls = 0
+
+    def verify_skill_installed(self, skill_dir: Path, skill_name: str) -> Path:
+        del skill_dir, skill_name
+        self.verify_calls += 1
+        if self.skill_missing:
+            raise RuntimeError("required skill missing: mail-controller-execution")
+        return Path("/tmp/mail-controller-execution/SKILL.md")
+
+    def schema_path(self) -> Path:
+        return Path("/tmp/final_report.schema.json")
+
+    def build_bootstrap_prompt(
+        self,
+        *,
+        skill_name: str,
+        execution_context_path: Path,
+        task_context_path: Path,
+        checkpoint_path: Path,
+    ) -> str:
+        del execution_context_path, task_context_path, checkpoint_path
+        return f"use-skill:{skill_name}"
+
+
+def make_store(tmp_path: Path) -> Store:
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    return store
+
+
+def make_config(tmp_path: Path) -> SimpleNamespace:
+    skill_dir = tmp_path / "skills"
+    (skill_dir / "mail-controller-execution").mkdir(parents=True, exist_ok=True)
+    (skill_dir / "mail-controller-execution" / "SKILL.md").write_text(
+        "\n".join(
+            [
+                "checkpoint",
+                "final JSON report",
+                "execution_context.json",
+                "task_context.md",
+                "report_schema_path",
+                "matches the report schema exactly",
+                "Do not add extra fields",
+                "bootstrap_skill_loaded=true",
+            ]
+        )
+    )
+    return SimpleNamespace(
+        runtime_dir=tmp_path / "runtime",
+        codex_skill_dir=skill_dir,
+        interrupt_grace_seconds=0.1,
+        interrupt_hard_stop_seconds=0.1,
+    )
+
+
+def seed_active_execution(
+    store: Store,
+    *,
+    task_name: str = "task-a",
+    cwd: str = "/tmp/task-a",
+    session_id: str = "session-a",
+    lock_state: str = "running",
+    sender: str = "ops@example.com",
+    request_id: str = "req-seed",
+) -> str:
+    if store.find_task(task_name) is None:
+        store.create_task(task_name, cwd)
+    try:
+        store.get_session(session_id)
+    except ValueError:
+        store.create_session(session_id, task_name, cwd)
+    command = store.record_command(
+        source_type="mail",
+        sender=sender,
+        request_id=request_id,
+        message_id=f"msg-{request_id}",
+        parsed_command={"cmd": "run", "task": task_name},
+    )
+    execution = store.create_execution(command.command_id, session_id)
+    store.transfer_lock_to(execution.execution_id, lock_state=lock_state)
+    return execution.execution_id
