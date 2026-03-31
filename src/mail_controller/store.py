@@ -623,68 +623,118 @@ class Store:
             )
             hb = existing["heartbeat_at"] if heartbeat_at is _UNSET else heartbeat_at
 
-            if task_is_explicit and task_id is not None:
-                task_row = conn.execute(
-                    "SELECT 1 FROM tasks WHERE task_id = ?",
-                    (task_id,),
-                ).fetchone()
-                if task_row is None:
-                    raise ValueError(f"unknown task id: {task_id}")
-            if session_is_explicit and session_id is not None:
-                session_row = conn.execute(
-                    "SELECT 1 FROM sessions WHERE session_id = ?",
-                    (session_id,),
-                ).fetchone()
-                if session_row is None:
-                    raise ValueError(f"unknown session: {session_id}")
-            if command_is_explicit and command_id is not None:
-                command_row = conn.execute(
-                    "SELECT 1 FROM commands WHERE command_id = ?",
-                    (command_id,),
-                ).fetchone()
-                if command_row is None:
-                    raise ValueError(f"unknown command: {command_id}")
-            if execution_is_explicit and execution_id is not None:
+            def derive_lock_tuple_from_execution(
+                execution_ref: str,
+            ) -> tuple[str, str, str | None]:
                 execution_row = conn.execute(
                     "SELECT command_id, session_id FROM executions WHERE execution_id = ?",
-                    (execution_id,),
+                    (execution_ref,),
                 ).fetchone()
                 if execution_row is None:
-                    raise ValueError(f"unknown execution: {execution_id}")
+                    raise ValueError(f"unknown execution: {execution_ref}")
+                derived_command_id = execution_row["command_id"]
+                derived_session_id = execution_row["session_id"]
+                session_row = conn.execute(
+                    "SELECT task_id FROM sessions WHERE session_id = ?",
+                    (derived_session_id,),
+                ).fetchone()
+                derived_task_id = session_row["task_id"] if session_row else None
+                return derived_command_id, derived_session_id, derived_task_id
 
             if lock_state == "idle":
-                if not task_is_explicit:
-                    task_id = None
-                if not session_is_explicit:
-                    session_id = None
-                if not command_is_explicit:
-                    command_id = None
-                if not execution_is_explicit:
-                    execution_id = None
-                if heartbeat_at is _UNSET:
-                    hb = None
+                task_id = None
+                session_id = None
+                command_id = None
+                execution_id = None
+                hb = None
+            else:
+                if task_is_explicit and task_id is not None:
+                    task_row = conn.execute(
+                        "SELECT 1 FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if task_row is None:
+                        raise ValueError(f"unknown task id: {task_id}")
+                if session_is_explicit and session_id is not None:
+                    session_row = conn.execute(
+                        "SELECT 1 FROM sessions WHERE session_id = ?",
+                        (session_id,),
+                    ).fetchone()
+                    if session_row is None:
+                        raise ValueError(f"unknown session: {session_id}")
+                if command_is_explicit and command_id is not None:
+                    command_row = conn.execute(
+                        "SELECT 1 FROM commands WHERE command_id = ?",
+                        (command_id,),
+                    ).fetchone()
+                    if command_row is None:
+                        raise ValueError(f"unknown command: {command_id}")
 
-            elif execution_is_explicit:
-                if execution_id is None:
+                if execution_is_explicit:
+                    if execution_id is None:
+                        if not command_is_explicit:
+                            command_id = None
+                        if not session_is_explicit:
+                            session_id = None
+                        if not task_is_explicit:
+                            task_id = None
+                    else:
+                        (
+                            derived_command_id,
+                            derived_session_id,
+                            derived_task_id,
+                        ) = derive_lock_tuple_from_execution(execution_id)
+                        if command_is_explicit and command_id != derived_command_id:
+                            raise ValueError("active_command_id does not match active_execution_id")
+                        if session_is_explicit and session_id != derived_session_id:
+                            raise ValueError("active_session_id does not match active_execution_id")
+                        if task_is_explicit and task_id != derived_task_id:
+                            raise ValueError("active_task_id does not match active_execution_id")
+                        command_id = derived_command_id
+                        session_id = derived_session_id
+                        task_id = derived_task_id
+
+                elif session_is_explicit:
+                    execution_id = None
                     if not command_is_explicit:
                         command_id = None
+                    if session_id is None:
+                        if not task_is_explicit:
+                            task_id = None
+                    else:
+                        session_row = conn.execute(
+                            "SELECT task_id FROM sessions WHERE session_id = ?",
+                            (session_id,),
+                        ).fetchone()
+                        assert session_row is not None
+                        derived_task_id = session_row["task_id"]
+                        if task_is_explicit and task_id != derived_task_id:
+                            raise ValueError("active_task_id does not match active_session_id")
+                        task_id = derived_task_id
+
+                elif task_is_explicit:
+                    if not session_is_explicit:
+                        session_id = None
+                    if not command_is_explicit:
+                        command_id = None
+                    if not execution_is_explicit:
+                        execution_id = None
+
+                elif command_is_explicit and not execution_is_explicit:
                     if not session_is_explicit:
                         session_id = None
                     if not task_is_explicit:
                         task_id = None
-                else:
-                    execution_row = conn.execute(
-                        "SELECT command_id, session_id FROM executions WHERE execution_id = ?",
-                        (execution_id,),
-                    ).fetchone()
-                    assert execution_row is not None
-                    derived_command_id = execution_row["command_id"]
-                    derived_session_id = execution_row["session_id"]
-                    session_row = conn.execute(
-                        "SELECT task_id FROM sessions WHERE session_id = ?",
-                        (derived_session_id,),
-                    ).fetchone()
-                    derived_task_id = session_row["task_id"] if session_row else None
+                    execution_id = None
+
+                if lock_state == "running":
+                    if execution_id is None:
+                        raise ValueError("running lock state requires active_execution_id")
+                    (
+                        derived_command_id,
+                        derived_session_id,
+                        derived_task_id,
+                    ) = derive_lock_tuple_from_execution(execution_id)
                     if command_is_explicit and command_id != derived_command_id:
                         raise ValueError("active_command_id does not match active_execution_id")
                     if session_is_explicit and session_id != derived_session_id:
@@ -694,43 +744,6 @@ class Store:
                     command_id = derived_command_id
                     session_id = derived_session_id
                     task_id = derived_task_id
-
-            elif session_is_explicit:
-                if not execution_is_explicit:
-                    execution_id = None
-                if not command_is_explicit:
-                    command_id = None
-                if session_id is None:
-                    if not task_is_explicit:
-                        task_id = None
-                else:
-                    session_row = conn.execute(
-                        "SELECT task_id FROM sessions WHERE session_id = ?",
-                        (session_id,),
-                    ).fetchone()
-                    if session_row is None:
-                        if not task_is_explicit:
-                            task_id = None
-                    else:
-                        derived_task_id = session_row["task_id"]
-                        if task_is_explicit and task_id != derived_task_id:
-                            raise ValueError("active_task_id does not match active_session_id")
-                        task_id = derived_task_id
-
-            elif task_is_explicit:
-                if not session_is_explicit:
-                    session_id = None
-                if not command_is_explicit:
-                    command_id = None
-                if not execution_is_explicit:
-                    execution_id = None
-
-            elif command_is_explicit and not execution_is_explicit:
-                if not session_is_explicit:
-                    session_id = None
-                if not task_is_explicit:
-                    task_id = None
-                execution_id = None
 
             conn.execute(
                 "UPDATE runtime_lock SET active_task_id = ?, active_session_id = ?, active_command_id = ?, "

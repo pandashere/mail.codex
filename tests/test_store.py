@@ -75,36 +75,49 @@ def test_set_lock_state_raises_for_unknown_replacement_execution(tmp_path: Path)
     assert lock.lock_state == "running"
 
 
-def test_set_lock_state_raises_for_unknown_execution_in_idle_branch(tmp_path: Path):
+def test_set_lock_state_idle_clears_all_active_ids_regardless_of_passed_values(
+    tmp_path: Path,
+):
     store = Store(tmp_path / "state.db")
     store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command("mail", "ops@example.com", "req-idle", "msg-idle", {"cmd": "run"})
+    execution = store.create_execution(command.command_id, session.session_id)
+    store.transfer_lock_to(execution.execution_id, lock_state="running")
 
-    with pytest.raises(ValueError, match="unknown execution"):
-        store.set_lock_state(active_execution_id="exec-missing", lock_state="idle")
+    store.set_lock_state(
+        active_task_id="task-missing",
+        active_session_id="session-missing",
+        active_command_id="command-missing",
+        active_execution_id="exec-missing",
+        lock_state="idle",
+    )
+
+    lock = store.get_runtime_lock()
+    assert lock.lock_state == "idle"
+    assert lock.active_task_id is None
+    assert lock.active_session_id is None
+    assert lock.active_command_id is None
+    assert lock.active_execution_id is None
 
 
-def test_set_lock_state_raises_for_unknown_session(tmp_path: Path):
+def test_set_lock_state_running_requires_active_execution_id(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command("mail", "ops@example.com", "req-running", "msg-running", {"cmd": "run"})
 
-    with pytest.raises(ValueError, match="unknown session"):
-        store.set_lock_state(active_session_id="session-missing", lock_state="idle")
+    with pytest.raises(ValueError, match="running lock state requires active_execution_id"):
+        store.set_lock_state(
+            active_task_id=session.task_id,
+            active_session_id=session.session_id,
+            active_command_id=command.command_id,
+            lock_state="running",
+        )
 
-
-def test_set_lock_state_raises_for_unknown_task(tmp_path: Path):
-    store = Store(tmp_path / "state.db")
-    store.initialize()
-
-    with pytest.raises(ValueError, match="unknown task id"):
-        store.set_lock_state(active_task_id="task-missing", lock_state="idle")
-
-
-def test_set_lock_state_raises_for_unknown_command(tmp_path: Path):
-    store = Store(tmp_path / "state.db")
-    store.initialize()
-
-    with pytest.raises(ValueError, match="unknown command"):
-        store.set_lock_state(active_command_id="command-missing", lock_state="idle")
+    assert store.get_runtime_lock().lock_state == "idle"
 
 
 def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: Path):
