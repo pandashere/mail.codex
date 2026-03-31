@@ -41,9 +41,12 @@ class _ParsedCommand:
 @dataclass(frozen=True)
 class _ExecutionRef:
     execution_id: str
+    command_id: str
     session_id: str
     task_name: str
     cwd: str
+    pid: int | None
+    process_group_id: int | None
     last_message_path: Path
 
 
@@ -699,6 +702,7 @@ class Controller:
 
     def _execution_ref_from_any(self, execution: Any) -> _ExecutionRef:
         execution_id = str(getattr(execution, "execution_id"))
+        command_id = str(getattr(execution, "command_id"))
         session_id = str(getattr(execution, "session_id"))
         session = self.store.get_session(execution.session_id)
         task_name, _ = self._task_name_and_cwd_for_session(session)
@@ -708,9 +712,12 @@ class Controller:
             last_message_path = self._output_path_for_session(session.session_id)
         return _ExecutionRef(
             execution_id=execution_id,
+            command_id=command_id,
             session_id=session_id,
             task_name=task_name,
             cwd=session.cwd,
+            pid=getattr(execution, "pid", None),
+            process_group_id=getattr(execution, "process_group_id", None),
             last_message_path=last_message_path,
         )
 

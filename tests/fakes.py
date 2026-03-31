@@ -86,16 +86,20 @@ class FakeRunner:
         )
 
     def interrupt(self, execution: object, grace_seconds: float, hard_stop_seconds: float) -> FakeInterruptOutcome:
-        del execution, grace_seconds, hard_stop_seconds
+        del grace_seconds, hard_stop_seconds
+        assert getattr(execution, "pid", None) is not None
+        assert getattr(execution, "process_group_id", None) is not None
         self.interrupt_calls += 1
         return FakeInterruptOutcome(exit_reason=self.interrupt_exit_reason)
 
     def process_is_alive(self, execution: object) -> bool:
-        del execution
+        assert getattr(execution, "pid", None) is not None
+        assert getattr(execution, "process_group_id", None) is not None
         return self.process_is_alive_value
 
     def kill_orphan(self, execution: object) -> bool:
-        del execution
+        assert getattr(execution, "pid", None) is not None
+        assert getattr(execution, "process_group_id", None) is not None
         self.kill_orphan_calls += 1
         return self.kill_succeeds
 
@@ -182,5 +186,6 @@ def seed_active_execution(
         parsed_command={"cmd": "run", "task": task_name},
     )
     execution = store.create_execution(command.command_id, session_id)
+    store.bind_process_identity(execution.execution_id, 111, 222)
     store.transfer_lock_to(execution.execution_id, lock_state=lock_state)
     return execution.execution_id
