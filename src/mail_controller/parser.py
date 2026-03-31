@@ -94,9 +94,9 @@ def parse_key_value_block(block: str) -> dict[str, str]:
     current_key = None
     current_value_lines: list[str] = []
     found_end = False
+    seen_fields: set[str] = set()
 
     for raw_line in lines[1:]:
-
         line = raw_line.rstrip("\r")
         stripped = line.strip()
         if not stripped:
@@ -107,21 +107,28 @@ def parse_key_value_block(block: str) -> dict[str, str]:
             found_end = True
             break
 
-        if current_key != "prompt":
-            candidate_line = line.lstrip()
-            if ":" in candidate_line:
-                key_part, remainder = candidate_line.split(":", 1)
-                candidate = key_part.strip().lower()
-                if not candidate:
-                    raise ParseError("empty field name")
+        candidate_line = line.lstrip()
+        colon_index = candidate_line.find(":")
+        if colon_index != -1:
+            key_part = candidate_line[:colon_index]
+            candidate = key_part.strip().lower()
+            remainder = candidate_line[colon_index + 1 :]
+            if candidate in _ALLOWED_FIELDS:
+                if current_key == "prompt":
+                    raise ParseError("prompt must be the final field")
+                if candidate in seen_fields:
+                    raise ParseError(f"duplicate field: {candidate}")
                 _flush_field(fields, current_key, current_value_lines)
                 current_key = candidate
                 current_value_lines = []
-                if candidate == "token" and remainder.startswith(" "):
+                seen_fields.add(candidate)
+                if remainder and remainder[0].isspace():
                     remainder = remainder[1:]
                 if remainder:
                     current_value_lines.append(remainder)
                 continue
+            if current_key != "prompt":
+                raise ParseError(f"unknown command field: {candidate}")
 
         if current_key is None:
             raise ParseError("malformed command envelope")
