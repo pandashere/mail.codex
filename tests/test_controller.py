@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from mail_controller.controller import Controller, ControllerBusyError
@@ -475,7 +477,7 @@ def test_finalize_execution_attaches_report_and_releases_active_lock(tmp_path):
     controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
     result = controller.handle({"cmd": "run", "task": "task-a", "prompt": "do work"})
     execution = store.get_execution(result["execution_id"])
-    report_path = controller._session_runtime_dir(result["session_id"]) / "last_message.json"
+    report_path = controller._output_path_for_execution(result["session_id"], result["execution_id"])
     report_path.write_text(
         '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
         '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
@@ -489,3 +491,28 @@ def test_finalize_execution_attaches_report_and_releases_active_lock(tmp_path):
     assert command.command_id == execution.command_id
     assert store.get_runtime_lock().lock_state == "idle"
     assert store.execution_reports_for(execution.execution_id)[-1]["report_source"] == "codex_final"
+
+
+def test_new_execution_does_not_reuse_prior_last_message_report(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    first = controller.handle({"cmd": "run", "task": "task-a", "prompt": "do work"})
+    first_execution = store.get_execution(first["execution_id"])
+    first_report_path = controller._output_path_for_execution(first["session_id"], first["execution_id"])
+    first_report_path.write_text(
+        '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
+        '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
+        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        % first["session_id"]
+    )
+    controller.finalize_execution(first_execution, {"exit_reason": "completed"})
+
+    second = controller.handle({"cmd": "resume", "session": first["session_id"], "prompt": "continue"})
+    second_execution = store.get_execution(second["execution_id"])
+
+    report, _ = controller.finalize_execution(second_execution, {"exit_reason": "interrupted"})
+
+    assert Path(second_execution.last_message_path).name != Path(first_execution.last_message_path).name
+    assert report["report_source"] == "controller_fallback"

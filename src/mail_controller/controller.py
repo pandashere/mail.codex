@@ -504,7 +504,6 @@ class Controller:
         update_current: bool,
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
-        output_path = self._output_path_for_session(session.session_id)
         context_paths = self._prepare_bootstrap_artifacts(
             command=command,
             task_name=task_name,
@@ -514,6 +513,7 @@ class Controller:
             self._ensure_command_id(command),
             session.session_id,
         )
+        output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
 
         try:
@@ -574,7 +574,6 @@ class Controller:
         ownership_mode: str,
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
-        output_path = self._output_path_for_session(session.session_id)
         context_paths = self._prepare_bootstrap_artifacts(
             command=command,
             task_name=task_name,
@@ -584,6 +583,7 @@ class Controller:
             self._ensure_command_id(command),
             session.session_id,
         )
+        output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
 
         try:
@@ -695,10 +695,10 @@ class Controller:
             return f"{preamble}\n\n{command.prompt}"
         return preamble
 
-    def _output_path_for_session(self, session_id: str) -> Path:
+    def _output_path_for_execution(self, session_id: str, execution_id: str) -> Path:
         runtime_dir = self._session_runtime_dir(session_id)
         runtime_dir.mkdir(parents=True, exist_ok=True)
-        return runtime_dir / "last_message.json"
+        return runtime_dir / f"last_message-{execution_id}.json"
 
     def _session_runtime_dir(self, session_id: str) -> Path:
         return Path(self.config.runtime_dir) / session_id
@@ -726,7 +726,7 @@ class Controller:
         if execution.last_message_path:
             last_message_path = Path(execution.last_message_path)
         else:
-            last_message_path = self._output_path_for_session(session.session_id)
+            last_message_path = self._output_path_for_execution(session.session_id, execution_id)
         return _ExecutionRef(
             execution_id=execution_id,
             command_id=command_id,
