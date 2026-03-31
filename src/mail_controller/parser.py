@@ -8,6 +8,7 @@ ENVELOPE_START = "[codex-command]"
 ENVELOPE_END = "[/codex-command]"
 _ALLOWED_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token", "prompt"}
 _PROMPT_SUFFIX_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token"}
+_SIGNATURE_LINE_RE = re.compile(r"^sent (from|with) my .+", re.I)
 
 
 class ParseError(Exception):
@@ -219,15 +220,26 @@ def _require_field(fields: dict[str, str], name: str, *, strip: bool = True) -> 
 
 def _optional_field(fields: dict[str, str], name: str) -> str | None:
     value = fields.get(name)
-    if not value:
+    if value is None:
         return None
     normalized = value.strip()
+    if name in {"task", "cwd", "session"} and not normalized:
+        raise ParseError(f"{name} is required")
     return normalized or None
 
 
 def _is_quoted_line(line: str) -> bool:
     stripped = line.lstrip()
     return stripped.startswith(">") or stripped.startswith("|")
+
+
+def _is_signature_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if stripped == "--":
+        return True
+    return bool(_SIGNATURE_LINE_RE.match(stripped))
 
 
 def _reject_prompt_suffix(prompt: str) -> None:
@@ -242,6 +254,9 @@ def _reject_prompt_suffix(prompt: str) -> None:
             continue
         clean = line.lstrip()
         if clean.startswith(">") or clean.startswith("|"):
+            index -= 1
+            continue
+        if _is_signature_line(line):
             index -= 1
             continue
         colon_index = clean.find(":")

@@ -167,6 +167,27 @@ def test_reject_command_after_known_wrapper_lines():
         )
 
 
+@pytest.mark.parametrize("field", ["task", "cwd", "session"])
+def test_reject_blank_optional_fields(field):
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-blank\n"
+        "cmd: status\n"
+        f"{field}:    \n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
 def test_prompt_suffix_field_lines_rejected():
     payload = (
         "[codex-command]\n"
@@ -198,6 +219,51 @@ def test_prompt_suffix_before_quoted_tail_lines_rejected():
         "check state\n"
         "session: sess-2\n"
         "> quoted footnote\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
+def test_prompt_suffix_allows_signature_only_tail():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-111\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check before footer\n"
+        "Sent from my iPhone\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert parsed.prompt.endswith("Sent from my iPhone")
+
+
+def test_prompt_suffix_rejects_suffix_before_signature():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-112\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check before footer\n"
+        "session: hidden-session\n"
+        "Sent from my iPhone\n"
         "[/codex-command]\n"
     )
     with pytest.raises(ParseError):
