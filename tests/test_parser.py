@@ -70,6 +70,7 @@ def test_prompt_preserves_blank_lines_indentation_and_quoted_lines():
         "    indented line\n"
         "> quoted line\n"
         "| pipe line\n"
+        "task: prompt-task\n"
         "[/codex-command]\n"
     )
     parsed = parse_email_command(
@@ -80,7 +81,7 @@ def test_prompt_preserves_blank_lines_indentation_and_quoted_lines():
         subject_prefix="[codex]",
         shared_secret="s3cr3t",
     )
-    expected_prompt = "line one\n\n    indented line\n> quoted line\n| pipe line"
+    expected_prompt = "line one\n\n    indented line\n> quoted line\n| pipe line\ntask: prompt-task"
     assert parsed.prompt == expected_prompt
 
 
@@ -123,15 +124,13 @@ def test_reject_duplicate_field_names():
         )
 
 
-def test_prompt_must_be_last_field():
+def test_reject_multiline_non_prompt_field():
     payload = (
         "[codex-command]\n"
-        "request-id: req-105\n"
+        "request-id: req-106\n"
+        "continuation line\n"
         "cmd: status\n"
         "token: s3cr3t\n"
-        "prompt:\n"
-        "line\n"
-        "cmd: run\n"
         "[/codex-command]\n"
     )
     with pytest.raises(ParseError):

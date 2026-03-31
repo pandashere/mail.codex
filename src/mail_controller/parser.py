@@ -100,12 +100,19 @@ def parse_key_value_block(block: str) -> dict[str, str]:
         line = raw_line.rstrip("\r")
         stripped = line.strip()
         if not stripped:
-            if current_key is not None:
+            if current_key == "prompt":
                 current_value_lines.append(line)
-            continue
+                continue
+            if current_key is None:
+                continue
+            raise ParseError("non-prompt fields must be single-line")
         if stripped == ENVELOPE_END:
             found_end = True
             break
+
+        if current_key == "prompt":
+            current_value_lines.append(line)
+            continue
 
         candidate_line = line.lstrip()
         colon_index = candidate_line.find(":")
@@ -114,8 +121,6 @@ def parse_key_value_block(block: str) -> dict[str, str]:
             candidate = key_part.strip().lower()
             remainder = candidate_line[colon_index + 1 :]
             if candidate in _ALLOWED_FIELDS:
-                if current_key == "prompt":
-                    raise ParseError("prompt must be the final field")
                 if candidate in seen_fields:
                     raise ParseError(f"duplicate field: {candidate}")
                 _flush_field(fields, current_key, current_value_lines)
@@ -127,12 +132,9 @@ def parse_key_value_block(block: str) -> dict[str, str]:
                 if remainder:
                     current_value_lines.append(remainder)
                 continue
-            if current_key != "prompt":
-                raise ParseError(f"unknown command field: {candidate}")
+            raise ParseError(f"unknown command field: {candidate}")
 
-        if current_key is None:
-            raise ParseError("malformed command envelope")
-        current_value_lines.append(line)
+        raise ParseError("non-prompt fields must be single-line")
 
     if not found_end:
         raise ParseError("missing command envelope end")
