@@ -120,25 +120,38 @@ class Store:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN latest_session_is_explicit INTEGER NOT NULL DEFAULT 0"
                 )
-                # Preserve pre-flag databases where latest_session_id intentionally points
-                # at an archived current session. This inference only runs when the column
-                # is first added to an older database.
-                conn.execute(
-                    "UPDATE tasks SET latest_session_is_explicit = 1 "
-                    "WHERE latest_session_id IS NOT NULL "
-                    "AND EXISTS ("
-                    "    SELECT 1 FROM sessions "
-                    "    WHERE sessions.session_id = tasks.latest_session_id "
-                    "      AND sessions.archived = 1"
-                    ")"
-                )
+            # Repair upgrade paths where archived latest-session pointers existed before
+            # the explicit flag, or where a buggy build left the flag at 0.
+            conn.execute(
+                "UPDATE tasks SET latest_session_is_explicit = 1 "
+                "WHERE latest_session_is_explicit = 0 "
+                "AND latest_session_id IS NOT NULL "
+                "AND EXISTS ("
+                "    SELECT 1 FROM sessions "
+                "    WHERE sessions.session_id = tasks.latest_session_id "
+                "      AND sessions.archived = 1"
+                ") "
+                "AND NOT EXISTS ("
+                "    SELECT 1 FROM sessions AS other_sessions "
+                "    WHERE other_sessions.task_id = tasks.task_id "
+                "      AND other_sessions.archived = 0"
+                ")"
+            )
             # Best-effort forward migration for older DBs: add report_attached_at if missing.
-            cols = {
+            execution_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(executions)").fetchall()
             }
-            if "report_attached_at" not in cols:
+            if "report_attached_at" not in execution_cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN report_attached_at TEXT")
+            execution_report_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(execution_reports)").fetchall()
+            }
+            if "source_priority" not in execution_report_cols:
+                conn.execute(
+                    "ALTER TABLE execution_reports ADD COLUMN source_priority INTEGER NOT NULL DEFAULT 1"
+                )
             # Backfill legacy execution-local report storage into execution_reports.
             # This is idempotent and safe for partially migrated databases.
             legacy_rows = conn.execute(
@@ -156,13 +169,15 @@ class Store:
             ).fetchall()
             for row in legacy_rows:
                 conn.execute(
-                    "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
-                    "VALUES (?, ?, ?, ?)",
+                    "INSERT INTO execution_reports "
+                    "(execution_id, report_status, report_payload_json, attached_at, source_priority) "
+                    "VALUES (?, ?, ?, ?, ?)",
                     (
                         row["execution_id"],
                         row["report_status"],
                         row["report_payload_json"],
                         row["attached_at"],
+                        0,
                     ),
                 )
             conn.execute(
@@ -535,9 +550,10 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             # Insert into a dedicated report log so "latest report" has a true monotonic ordering key.
             conn.execute(
-                "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
-                "VALUES (?, ?, ?, ?)",
-                (execution_id, report_status, self._json(report), now),
+                "INSERT INTO execution_reports "
+                "(execution_id, report_status, report_payload_json, attached_at, source_priority) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (execution_id, report_status, self._json(report), now, 1),
             )
             conn.execute(
                 "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
@@ -554,7 +570,7 @@ class Store:
     def latest_execution_report(self) -> dict[str, Any] | None:
         row = self._connect().execute(
             "SELECT report_payload_json FROM execution_reports "
-            "ORDER BY attached_at DESC, report_id DESC LIMIT 1"
+            "ORDER BY attached_at DESC, source_priority DESC, report_id DESC LIMIT 1"
         ).fetchone()
         if row is None:
             # Backward-compat fallback (should be migrated on initialize).

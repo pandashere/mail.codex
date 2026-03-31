@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS execution_reports (
     execution_id TEXT NOT NULL REFERENCES executions(execution_id),
     report_status TEXT,
     report_payload_json TEXT NOT NULL,
-    attached_at TEXT NOT NULL
+    attached_at TEXT NOT NULL,
+    source_priority INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_execution_reports_execution_id

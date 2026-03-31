@@ -347,6 +347,42 @@ def test_latest_execution_report_prefers_newest_report_after_legacy_backfill(
     assert store.latest_execution_report()["summary"] == "newest"
 
 
+def test_latest_execution_report_prefers_existing_live_report_on_attached_at_tie_after_backfill(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    store._now = lambda: "2026-01-01T00:00:05+00:00"  # type: ignore[method-assign]
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-live", "msg-live", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "live-report"})
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-legacy-tie", "msg-legacy-tie", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
+            "WHERE execution_id = ?",
+            (
+                "completed",
+                store._json({"report_source": "controller_fallback", "summary": "legacy-tie"}),
+                "2026-01-01T00:00:05+00:00",
+                "2026-01-01T00:00:05+00:00",
+                exec2.execution_id,
+            ),
+        )
+
+    store.initialize()
+
+    assert store.latest_execution_report()["summary"] == "live-report"
+
+
 def test_initialize_marks_archived_latest_session_pointer_as_explicit_for_legacy_db(
     tmp_path: Path,
 ):
@@ -379,6 +415,65 @@ def test_initialize_marks_archived_latest_session_pointer_as_explicit_for_legacy
         conn.execute(
             "INSERT INTO tasks (task_id, name, cwd, latest_session_id, archived) VALUES (?, ?, ?, ?, ?)",
             ("task-1", "task-a", "/tmp/task-a", "session-archived", 0),
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "session-archived",
+                "task-1",
+                None,
+                "/tmp/task-a",
+                "idle",
+                "",
+                1,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    store = Store(db_path)
+    store.initialize()
+
+    task = store.get_task("task-a")
+    assert task.latest_session_is_explicit is True
+    assert store.get_latest_session_for_task("task-a").session_id == "session-archived"
+
+
+def test_initialize_repairs_existing_explicit_flag_column_for_archived_latest_pointer(
+    tmp_path: Path,
+):
+    db_path = tmp_path / "legacy-flagged.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                cwd TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                latest_session_id TEXT,
+                latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                codex_thread_id TEXT,
+                cwd TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, name, cwd, latest_session_id, latest_session_is_explicit, archived) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("task-1", "task-a", "/tmp/task-a", "session-archived", 0, 0),
         )
         conn.execute(
             "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
