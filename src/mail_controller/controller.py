@@ -138,6 +138,11 @@ class Controller:
         )
         if command.status in TERMINAL_COMMAND_STATUSES:
             return command.result_summary or {"status": command.status}
+        if not self.store.claim_command(command.command_id):
+            current = self.store.get_command(command.command_id)
+            if current.status in TERMINAL_COMMAND_STATUSES:
+                return current.result_summary or {"status": current.status}
+            return {"status": current.status, "command_id": current.command_id}
 
         try:
             with self._command_scope(command.command_id):
@@ -158,6 +163,23 @@ class Controller:
             result_summary=result,
         )
         return result
+
+    def finalize_execution(self, execution: Any, outcome: dict[str, Any] | Any) -> tuple[dict[str, Any], Any]:
+        execution_ref = self._execution_ref_from_any(execution)
+        outcome_dict = self._outcome_to_dict(outcome)
+        self.store.finish_execution(execution_ref.execution_id, outcome_dict)
+        report = self._report_to_dict(
+            self.reporting.final_or_fallback(
+                execution=execution_ref,
+                outcome=outcome,
+                last_message_path=execution_ref.last_message_path,
+            )
+        )
+        self.store.attach_report(execution_ref.execution_id, report)
+        if self.store.get_runtime_lock().active_execution_id == execution_ref.execution_id:
+            self.store.clear_lock()
+        command = self.store.get_command(self.store.get_execution(execution_ref.execution_id).command_id)
+        return report, command
 
     def resolve_followup_target(self, parsed_command: dict[str, Any] | Any) -> Session:
         command = self._normalize_command(parsed_command)
@@ -673,6 +695,11 @@ class Controller:
         execution = self.store.get_active_execution()
         if execution is None:
             return None
+        return self._execution_ref_from_any(execution)
+
+    def _execution_ref_from_any(self, execution: Any) -> _ExecutionRef:
+        execution_id = str(getattr(execution, "execution_id"))
+        session_id = str(getattr(execution, "session_id"))
         session = self.store.get_session(execution.session_id)
         task_name, _ = self._task_name_and_cwd_for_session(session)
         if execution.last_message_path:
@@ -680,8 +707,8 @@ class Controller:
         else:
             last_message_path = self._output_path_for_session(session.session_id)
         return _ExecutionRef(
-            execution_id=execution.execution_id,
-            session_id=session.session_id,
+            execution_id=execution_id,
+            session_id=session_id,
             task_name=task_name,
             cwd=session.cwd,
             last_message_path=last_message_path,
@@ -789,6 +816,14 @@ class Controller:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _outcome_to_dict(outcome: dict[str, Any] | Any) -> dict[str, Any]:
+        if isinstance(outcome, dict):
+            return outcome
+        exit_reason = getattr(outcome, "exit_reason", "failed")
+        state = getattr(outcome, "state", "ended")
+        return {"exit_reason": exit_reason, "state": state}
 
     @staticmethod
     def _risk_flags_for_command(command_name: str) -> list[str]:

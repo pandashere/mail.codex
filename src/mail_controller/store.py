@@ -477,6 +477,23 @@ class Store:
                 ),
             )
 
+    def claim_command(self, command_id: str) -> bool:
+        self.get_command(command_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status FROM commands WHERE command_id = ?",
+                (command_id,),
+            ).fetchone()
+            assert row is not None
+            if row["status"] != "received":
+                return False
+            conn.execute(
+                "UPDATE commands SET status = ? WHERE command_id = ?",
+                ("running", command_id),
+            )
+        return True
+
     # --- Executions ---
     def create_execution(self, command_id: str, session_id: str, *, state: str = "running") -> Execution:
         self.get_command(command_id)

@@ -372,6 +372,27 @@ def test_duplicate_request_returns_cached_rejection_without_replaying(tmp_path):
     assert runner.start_calls == 0
 
 
+def test_duplicate_inflight_request_does_not_replay_execution(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {"source_type": "mail", "sender": "ops@example.com", "request_id": "req-550", "message_id": "msg-550"}
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-550",
+        message_id="msg-550",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    assert store.claim_command(command.command_id) is True
+
+    result = controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+    assert result["status"] == "running"
+    assert result["command_id"] == command.command_id
+    assert runner.start_calls == 0
+
+
 def test_running_lock_with_missing_execution_fails_closed(tmp_path):
     store = make_store(tmp_path)
     execution_id = seed_active_execution(store, request_id="req-missing-exec", lock_state="running")
@@ -400,3 +421,25 @@ def test_inbound_runtime_failure_is_recorded_as_rejected_for_replay(tmp_path):
     )
     assert command.status == "rejected"
     assert command.result_summary == {"status": "rejected", "error": "start failed"}
+
+
+def test_finalize_execution_attaches_report_and_releases_active_lock(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+    result = controller.handle({"cmd": "run", "task": "task-a", "prompt": "do work"})
+    execution = store.get_execution(result["execution_id"])
+    report_path = controller._session_runtime_dir(result["session_id"]) / "last_message.json"
+    report_path.write_text(
+        '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
+        '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
+        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        % result["session_id"]
+    )
+
+    report, command = controller.finalize_execution(execution, {"exit_reason": "completed"})
+
+    assert report["report_source"] == "codex_final"
+    assert command.command_id == execution.command_id
+    assert store.get_runtime_lock().lock_state == "idle"
+    assert store.execution_reports_for(execution.execution_id)[-1]["report_source"] == "codex_final"
