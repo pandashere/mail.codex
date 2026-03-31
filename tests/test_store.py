@@ -75,6 +75,38 @@ def test_set_lock_state_raises_for_unknown_replacement_execution(tmp_path: Path)
     assert lock.lock_state == "running"
 
 
+def test_set_lock_state_raises_for_unknown_execution_in_idle_branch(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown execution"):
+        store.set_lock_state(active_execution_id="exec-missing", lock_state="idle")
+
+
+def test_set_lock_state_raises_for_unknown_session(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown session"):
+        store.set_lock_state(active_session_id="session-missing", lock_state="idle")
+
+
+def test_set_lock_state_raises_for_unknown_task(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown task id"):
+        store.set_lock_state(active_task_id="task-missing", lock_state="idle")
+
+
+def test_set_lock_state_raises_for_unknown_command(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    with pytest.raises(ValueError, match="unknown command"):
+        store.set_lock_state(active_command_id="command-missing", lock_state="idle")
+
+
 def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: Path):
     store = Store(tmp_path / "state.db")
     store.initialize()

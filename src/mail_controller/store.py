@@ -623,6 +623,35 @@ class Store:
             )
             hb = existing["heartbeat_at"] if heartbeat_at is _UNSET else heartbeat_at
 
+            if task_is_explicit and task_id is not None:
+                task_row = conn.execute(
+                    "SELECT 1 FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if task_row is None:
+                    raise ValueError(f"unknown task id: {task_id}")
+            if session_is_explicit and session_id is not None:
+                session_row = conn.execute(
+                    "SELECT 1 FROM sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+                if session_row is None:
+                    raise ValueError(f"unknown session: {session_id}")
+            if command_is_explicit and command_id is not None:
+                command_row = conn.execute(
+                    "SELECT 1 FROM commands WHERE command_id = ?",
+                    (command_id,),
+                ).fetchone()
+                if command_row is None:
+                    raise ValueError(f"unknown command: {command_id}")
+            if execution_is_explicit and execution_id is not None:
+                execution_row = conn.execute(
+                    "SELECT command_id, session_id FROM executions WHERE execution_id = ?",
+                    (execution_id,),
+                ).fetchone()
+                if execution_row is None:
+                    raise ValueError(f"unknown execution: {execution_id}")
+
             if lock_state == "idle":
                 if not task_is_explicit:
                     task_id = None
@@ -648,25 +677,23 @@ class Store:
                         "SELECT command_id, session_id FROM executions WHERE execution_id = ?",
                         (execution_id,),
                     ).fetchone()
-                    if execution_row is None:
-                        raise ValueError(f"unknown execution: {execution_id}")
-                    else:
-                        derived_command_id = execution_row["command_id"]
-                        derived_session_id = execution_row["session_id"]
-                        session_row = conn.execute(
-                            "SELECT task_id FROM sessions WHERE session_id = ?",
-                            (derived_session_id,),
-                        ).fetchone()
-                        derived_task_id = session_row["task_id"] if session_row else None
-                        if command_is_explicit and command_id != derived_command_id:
-                            raise ValueError("active_command_id does not match active_execution_id")
-                        if session_is_explicit and session_id != derived_session_id:
-                            raise ValueError("active_session_id does not match active_execution_id")
-                        if task_is_explicit and task_id != derived_task_id:
-                            raise ValueError("active_task_id does not match active_execution_id")
-                        command_id = derived_command_id
-                        session_id = derived_session_id
-                        task_id = derived_task_id
+                    assert execution_row is not None
+                    derived_command_id = execution_row["command_id"]
+                    derived_session_id = execution_row["session_id"]
+                    session_row = conn.execute(
+                        "SELECT task_id FROM sessions WHERE session_id = ?",
+                        (derived_session_id,),
+                    ).fetchone()
+                    derived_task_id = session_row["task_id"] if session_row else None
+                    if command_is_explicit and command_id != derived_command_id:
+                        raise ValueError("active_command_id does not match active_execution_id")
+                    if session_is_explicit and session_id != derived_session_id:
+                        raise ValueError("active_session_id does not match active_execution_id")
+                    if task_is_explicit and task_id != derived_task_id:
+                        raise ValueError("active_task_id does not match active_execution_id")
+                    command_id = derived_command_id
+                    session_id = derived_session_id
+                    task_id = derived_task_id
 
             elif session_is_explicit:
                 if not execution_is_explicit:
