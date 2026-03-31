@@ -167,6 +167,28 @@ def test_reject_command_after_known_wrapper_lines():
         )
 
 
+@pytest.mark.parametrize("footer", ["Sent from my iPhone", "Get Outlook for iOS"])
+def test_parse_command_after_signature_footer(footer):
+    payload = (
+        f"{footer}\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-sig\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert parsed.command == "status"
+
+
 @pytest.mark.parametrize("field", ["task", "cwd", "session"])
 def test_reject_blank_optional_fields(field):
     payload = (
@@ -208,6 +230,28 @@ def test_prompt_suffix_field_lines_rejected():
             subject_prefix="[codex]",
             shared_secret="s3cr3t",
         )
+
+
+def test_prompt_suffix_allows_indented_field_line():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-200\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "some direction\n"
+        "    session: keep-this-as-text\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert parsed.prompt.endswith("    session: keep-this-as-text")
 
 def test_prompt_suffix_before_quoted_tail_lines_rejected():
     payload = (

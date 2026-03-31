@@ -80,6 +80,8 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
     for index, line in enumerate(lines):
         if not line.strip():
             continue
+        if _is_signature_line(line):
+            continue
         if _is_wrapper_line(line):
             first_block_start = index
             break
@@ -273,6 +275,8 @@ def _reject_prompt_suffix(prompt: str) -> None:
         if _is_signature_line(line):
             index -= 1
             continue
+        if _has_leading_whitespace(line):
+            break
         colon_index = clean.find(":")
         if colon_index != -1:
             key = clean[:colon_index].strip().lower()
