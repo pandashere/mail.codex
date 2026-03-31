@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+import sqlite3
 
 from mail_controller.store import Store
 
@@ -298,6 +299,109 @@ def test_initialize_migrates_missing_legacy_reports_when_report_table_is_partial
     reports = store.execution_reports_for(exec2.execution_id)
     assert len(reports) == 1
     assert reports[0]["summary"] == "legacy-report"
+
+
+def test_latest_execution_report_prefers_newest_report_after_legacy_backfill(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    times = iter(
+        [
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01T00:00:05+00:00",
+            "2026-01-01T00:00:06+00:00",
+            "2026-01-01T00:00:07+00:00",
+            "2026-01-01T00:00:08+00:00",
+        ]
+    )
+    store._now = lambda: next(times)  # type: ignore[method-assign]
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-newest", "msg-newest", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "newest"})
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-older", "msg-older", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
+            "WHERE execution_id = ?",
+            (
+                "completed",
+                store._json({"report_source": "controller_fallback", "summary": "older-legacy"}),
+                "2026-01-01T00:00:01+00:00",
+                "2026-01-01T00:00:01+00:00",
+                exec2.execution_id,
+            ),
+        )
+
+    store.initialize()
+
+    assert store.latest_execution_report()["summary"] == "newest"
+
+
+def test_initialize_marks_archived_latest_session_pointer_as_explicit_for_legacy_db(
+    tmp_path: Path,
+):
+    db_path = tmp_path / "legacy.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                cwd TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                latest_session_id TEXT,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                codex_thread_id TEXT,
+                cwd TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, name, cwd, latest_session_id, archived) VALUES (?, ?, ?, ?, ?)",
+            ("task-1", "task-a", "/tmp/task-a", "session-archived", 0),
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "session-archived",
+                "task-1",
+                None,
+                "/tmp/task-a",
+                "idle",
+                "",
+                1,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    store = Store(db_path)
+    store.initialize()
+
+    task = store.get_task("task-a")
+    assert task.latest_session_is_explicit is True
+    assert store.get_latest_session_for_task("task-a").session_id == "session-archived"
 
 
 def test_mark_session_current_makes_archived_session_latest_by_default(tmp_path: Path):

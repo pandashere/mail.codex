@@ -120,6 +120,18 @@ class Store:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN latest_session_is_explicit INTEGER NOT NULL DEFAULT 0"
                 )
+                # Preserve pre-flag databases where latest_session_id intentionally points
+                # at an archived current session. This inference only runs when the column
+                # is first added to an older database.
+                conn.execute(
+                    "UPDATE tasks SET latest_session_is_explicit = 1 "
+                    "WHERE latest_session_id IS NOT NULL "
+                    "AND EXISTS ("
+                    "    SELECT 1 FROM sessions "
+                    "    WHERE sessions.session_id = tasks.latest_session_id "
+                    "      AND sessions.archived = 1"
+                    ")"
+                )
             # Best-effort forward migration for older DBs: add report_attached_at if missing.
             cols = {
                 row["name"]
@@ -541,7 +553,8 @@ class Store:
 
     def latest_execution_report(self) -> dict[str, Any] | None:
         row = self._connect().execute(
-            "SELECT report_payload_json FROM execution_reports ORDER BY report_id DESC LIMIT 1"
+            "SELECT report_payload_json FROM execution_reports "
+            "ORDER BY attached_at DESC, report_id DESC LIMIT 1"
         ).fetchone()
         if row is None:
             # Backward-compat fallback (should be migrated on initialize).
