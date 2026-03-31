@@ -32,6 +32,10 @@ class FakeRunner:
         resume_succeeds: bool | None = None,
         start_raises: bool = False,
         resume_raises: bool = False,
+        on_start: object | None = None,
+        on_resume: object | None = None,
+        on_interrupt: object | None = None,
+        on_process_is_alive: object | None = None,
     ) -> None:
         self.process_is_alive_value = process_is_alive
         self.kill_succeeds = kill_succeeds
@@ -41,6 +45,10 @@ class FakeRunner:
         self.resume_succeeds = start_succeeds if resume_succeeds is None else resume_succeeds
         self.start_raises = start_raises
         self.resume_raises = resume_raises
+        self.on_start = on_start
+        self.on_resume = on_resume
+        self.on_interrupt = on_interrupt
+        self.on_process_is_alive = on_process_is_alive
 
         self.start_calls = 0
         self.resume_calls = 0
@@ -50,8 +58,15 @@ class FakeRunner:
         self._polled_execution_ids: set[str] = set()
 
     def start(self, *, execution: object, session: object, prompt: str, schema_path: Path, output_path: Path) -> FakeStartResult:
-        del execution, session, prompt, schema_path, output_path
         self.start_calls += 1
+        if callable(self.on_start):
+            self.on_start(
+                execution=execution,
+                session=session,
+                prompt=prompt,
+                schema_path=schema_path,
+                output_path=output_path,
+            )
         if self.start_raises:
             raise RuntimeError("start failed")
         if not self.start_succeeds:
@@ -69,8 +84,14 @@ class FakeRunner:
         )
 
     def resume(self, *, execution: object, session: object, prompt: str, output_path: Path) -> FakeStartResult:
-        del execution, session, prompt, output_path
         self.resume_calls += 1
+        if callable(self.on_resume):
+            self.on_resume(
+                execution=execution,
+                session=session,
+                prompt=prompt,
+                output_path=output_path,
+            )
         if self.resume_raises:
             raise RuntimeError("resume failed")
         if not self.resume_succeeds:
@@ -92,11 +113,15 @@ class FakeRunner:
         assert getattr(execution, "pid", None) is not None
         assert getattr(execution, "process_group_id", None) is not None
         self.interrupt_calls += 1
+        if callable(self.on_interrupt):
+            self.on_interrupt(execution=execution)
         return FakeInterruptOutcome(exit_reason=self.interrupt_exit_reason)
 
     def process_is_alive(self, execution: object) -> bool:
         assert getattr(execution, "pid", None) is not None
         assert getattr(execution, "process_group_id", None) is not None
+        if callable(self.on_process_is_alive):
+            return bool(self.on_process_is_alive(execution=execution))
         return self.process_is_alive_value
 
     def kill_orphan(self, execution: object) -> bool:

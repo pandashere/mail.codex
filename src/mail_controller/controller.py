@@ -139,6 +139,7 @@ class Controller:
             message_id=str(envelope["message_id"]),
             parsed_command=normalized.raw,
         )
+        canonical = self._normalize_command(command.parsed_command)
         if command.status in TERMINAL_COMMAND_STATUSES:
             return command.result_summary or {"status": command.status}
         if not self.store.claim_command(command.command_id):
@@ -149,7 +150,7 @@ class Controller:
 
         try:
             with self._command_scope(command.command_id):
-                result = self.handle(normalized.raw)
+                result = self.handle(canonical.raw)
         except Exception as exc:
             rejection = {"status": "rejected", "error": str(exc)}
             self.store.mark_command_finished(
@@ -160,28 +161,43 @@ class Controller:
             )
             raise
 
-        self.store.mark_command_finished(
-            command.command_id,
-            status="succeeded",
-            result_summary=result,
-        )
+        if not self._result_has_live_execution(result):
+            self.store.mark_command_finished(
+                command.command_id,
+                status="succeeded",
+                result_summary=result,
+            )
         return result
 
     def finalize_execution(self, execution: Any, outcome: dict[str, Any] | Any) -> tuple[dict[str, Any], Any]:
         execution_ref = self._execution_ref_from_any(execution)
-        outcome_dict = self._outcome_to_dict(outcome)
-        self.store.finish_execution(execution_ref.execution_id, outcome_dict)
-        report = self._report_to_dict(
-            self.reporting.final_or_fallback(
-                execution=execution_ref,
-                outcome=outcome,
-                last_message_path=execution_ref.last_message_path,
+        current_execution = self.store.get_execution(execution_ref.execution_id)
+        if current_execution.ended_at is None:
+            current_execution = self.store.finish_execution(
+                execution_ref.execution_id,
+                self._outcome_to_dict(outcome),
             )
-        )
-        self.store.attach_report(execution_ref.execution_id, report)
-        if self.store.get_runtime_lock().active_execution_id == execution_ref.execution_id:
-            self.store.clear_lock()
-        command = self.store.get_command(self.store.get_execution(execution_ref.execution_id).command_id)
+        if current_execution.report_payload is None:
+            report = self._report_to_dict(
+                self.reporting.final_or_fallback(
+                    execution=execution_ref,
+                    outcome=outcome,
+                    last_message_path=execution_ref.last_message_path,
+                )
+            )
+            self.store.attach_report(execution_ref.execution_id, report)
+            current_execution = self.store.get_execution(execution_ref.execution_id)
+        else:
+            report = current_execution.report_payload
+        command = self.store.get_command(current_execution.command_id)
+        if command.status not in TERMINAL_COMMAND_STATUSES:
+            self.store.mark_command_finished(
+                command.command_id,
+                status="succeeded",
+                result_summary={"status": "succeeded", "final_report": report},
+            )
+            command = self.store.get_command(command.command_id)
+        self.store.clear_lock(expected_execution_id=execution_ref.execution_id)
         return report, command
 
     def resolve_followup_target(self, parsed_command: dict[str, Any] | Any) -> Session:
@@ -205,6 +221,7 @@ class Controller:
             )
             if latest:
                 return latest
+            raise ControllerError("no session available")
 
         current_task = self.store.get_current_task()
         if current_task:
@@ -285,6 +302,17 @@ class Controller:
             raise ValueError("run requires task or current task")
         return current_task, command.cwd or current_task.cwd
 
+    def _validate_run_target(self, command: _ParsedCommand) -> None:
+        if command.session_id:
+            raise ValueError("run cannot accept session")
+        if command.task_name:
+            task = self.store.find_task(command.task_name)
+            if task is None and not command.cwd:
+                raise ValueError("new task requires both task and cwd")
+            return
+        if self.store.get_current_task() is None:
+            raise ValueError("run requires task or current task")
+
     def _switch_defaults(self, command: _ParsedCommand) -> dict[str, Any]:
         if not command.task_name and not command.cwd:
             raise ValueError("switch requires task, cwd, or both")
@@ -345,6 +373,7 @@ class Controller:
 
     def _handle_force_run(self, command: _ParsedCommand) -> dict[str, Any]:
         self._reconcile_stale_lock()
+        self._validate_run_target(command)
         interrupted = self._interrupt_active_if_needed(for_handoff=True)
         try:
             task, resolved_cwd = self._resolve_run_target(command)
@@ -362,14 +391,16 @@ class Controller:
             self.store.transfer_lock_to(successor["execution_id"], lock_state="running")
             return successor
         except Exception:
-            self.store.clear_lock()
+            self.store.clear_lock(
+                expected_execution_id=interrupted["execution_id"] if interrupted else None
+            )
             raise
 
     def _handle_force_resume(self, command: _ParsedCommand) -> dict[str, Any]:
         self._reconcile_stale_lock()
+        session = self.resolve_followup_target(command.raw)
         interrupted = self._interrupt_active_if_needed(for_handoff=True)
         try:
-            session = self.resolve_followup_target(command.raw)
             self.store.unarchive_session(session.session_id)
             self.store.set_lock_state(
                 active_execution_id=interrupted["execution_id"] if interrupted else None,
@@ -384,13 +415,18 @@ class Controller:
             self.store.transfer_lock_to(successor["execution_id"], lock_state="running")
             return successor
         except Exception:
-            self.store.clear_lock()
+            self.store.clear_lock(
+                expected_execution_id=interrupted["execution_id"] if interrupted else None
+            )
             raise
 
     def _handle_recover(self) -> dict[str, Any]:
         execution = self._active_execution_ref()
         if execution is None:
-            self.store.clear_lock()
+            lock = self.store.get_runtime_lock()
+            if lock.active_execution_id is not None:
+                raise RuntimeError("recovery_required")
+            self.store.clear_lock(expected_execution_id=None)
             return {"lock_state": "idle"}
 
         if not self.runner.process_is_alive(execution):
@@ -406,7 +442,7 @@ class Controller:
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
         self.store.attach_report(execution.execution_id, report)
-        self.store.clear_lock()
+        self.store.clear_lock(expected_execution_id=execution.execution_id)
         return {"lock_state": "idle", "recovered": True, "final_report": report}
 
     def _reconcile_stale_lock(self) -> None:
@@ -420,6 +456,8 @@ class Controller:
         execution = self._active_execution_ref()
         if execution is None:
             return
+        if execution.pid is None or execution.process_group_id is None:
+            return
         if self.runner.process_is_alive(execution):
             return
         report = self._report_to_dict(
@@ -430,7 +468,7 @@ class Controller:
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
         self.store.attach_report(execution.execution_id, report)
-        self.store.clear_lock()
+        self.store.clear_lock(expected_execution_id=execution.execution_id)
 
     def _interrupt_active_if_needed(self, *, for_handoff: bool) -> dict[str, Any]:
         execution = self._active_execution_ref()
@@ -479,7 +517,7 @@ class Controller:
         self.store.finish_execution(execution.execution_id, outcome_dict)
         self.store.attach_report(execution.execution_id, report)
         if not for_handoff:
-            self.store.clear_lock()
+            self.store.clear_lock(expected_execution_id=execution.execution_id)
         return {"execution_id": execution.execution_id, "final_report": report}
 
     def _start_execution_for_session(
@@ -502,6 +540,8 @@ class Controller:
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
+        if ownership_mode == "standard":
+            self.store.transfer_lock_to(execution.execution_id, lock_state="running")
 
         try:
             started = self.runner.start(
@@ -531,11 +571,6 @@ class Controller:
             )
             raise RuntimeError("successor_start_failed")
 
-        if ownership_mode == "standard":
-            self.store.set_lock_state(
-                active_execution_id=execution.execution_id,
-                lock_state="running",
-            )
         if update_current:
             self.store.mark_session_current(session.session_id)
         thread_id = getattr(started, "codex_thread_id", "")
@@ -572,6 +607,8 @@ class Controller:
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
+        if ownership_mode == "standard":
+            self.store.transfer_lock_to(execution.execution_id, lock_state="running")
 
         try:
             started = self.runner.resume(
@@ -600,11 +637,6 @@ class Controller:
             )
             raise RuntimeError("successor_start_failed")
 
-        if ownership_mode == "standard":
-            self.store.set_lock_state(
-                active_execution_id=execution.execution_id,
-                lock_state="running",
-            )
         if update_current:
             self.store.mark_session_current(session.session_id)
         thread_id = getattr(started, "codex_thread_id", "")
@@ -641,7 +673,15 @@ class Controller:
         )
         self.store.finish_execution(execution_id, {"exit_reason": "failed"})
         self.store.attach_report(execution_id, report)
-        self.store.clear_lock()
+        command = self.store.get_command(self.store.get_execution(execution_id).command_id)
+        if command.status not in TERMINAL_COMMAND_STATUSES:
+            self.store.mark_command_finished(
+                command.command_id,
+                status="failed",
+                result_summary={"status": "failed", "error": error, "final_report": report},
+                decision_reason=error,
+            )
+        self.store.clear_lock(expected_execution_id=execution_id)
 
     def _prepare_bootstrap_artifacts(
         self,
@@ -747,6 +787,7 @@ class Controller:
             message_id=uuid4().hex,
             parsed_command=command.raw,
         )
+        self.store.claim_command(synthesized.command_id)
         self._transient_command_id = synthesized.command_id
         return synthesized.command_id
 
@@ -842,6 +883,10 @@ class Controller:
         if command_name in {"resume", "query", "force-resume"}:
             flags.append("follow-up")
         return flags
+
+    @staticmethod
+    def _result_has_live_execution(result: dict[str, Any]) -> bool:
+        return bool(result.get("execution_id"))
 
     @staticmethod
     def _report_to_dict(report: Any) -> dict[str, Any]:

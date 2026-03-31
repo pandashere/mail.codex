@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mail_controller.controller import Controller, ControllerBusyError
+from mail_controller.controller import Controller, ControllerBusyError, ControllerError
 from tests.fakes import (
     FakeBootstrap,
     FakeRunner,
@@ -337,6 +337,37 @@ def test_duplicate_sender_request_id_does_not_start_second_execution(tmp_path):
     assert runner.start_calls == 1
 
 
+def test_inbound_uses_persisted_canonical_payload_for_duplicate_received_command(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-canonical",
+        "message_id": "msg-canonical-2",
+    }
+    store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-canonical",
+        message_id="msg-canonical-1",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "original"},
+    )
+
+    result = controller.handle_inbound(
+        envelope,
+        {"cmd": "run", "task": "task-b", "cwd": "/tmp/task-b", "prompt": "duplicate"},
+    )
+
+    execution = store.get_execution(result["execution_id"])
+    session = store.get_session(execution.session_id)
+    assert session.task_id == store.get_task("task-a").task_id
+    assert store.find_task("task-b") is None
+    assert runner.start_calls == 1
+
+
 def test_interrupt_lost_marks_lock_lost_and_persists_fallback_report(tmp_path):
     store = make_store(tmp_path)
     execution_id = seed_active_execution(store, request_id="req-interrupt-lost", lock_state="running")
@@ -393,6 +424,33 @@ def test_duplicate_inflight_request_does_not_replay_execution(tmp_path):
     assert result["status"] == "running"
     assert result["command_id"] == command.command_id
     assert runner.start_calls == 0
+
+
+def test_duplicate_started_inbound_command_reports_running_until_finalized(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-live-dup",
+        "message_id": "msg-live-dup",
+    }
+
+    first = controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+    command_id = store.get_execution(first["execution_id"]).command_id
+
+    duplicate = controller.handle_inbound(
+        envelope,
+        {"cmd": "run", "task": "task-a", "prompt": "later duplicate"},
+    )
+
+    assert duplicate == {"status": "running", "command_id": command_id}
+    assert runner.start_calls == 1
+    command = store.get_command(command_id)
+    assert command.status == "running"
+    assert command.finished_at is None
 
 
 def test_running_lock_with_missing_execution_fails_closed(tmp_path):
@@ -472,6 +530,181 @@ def test_finalize_execution_attaches_report_and_releases_active_lock(tmp_path):
     assert command.command_id == execution.command_id
     assert store.get_runtime_lock().lock_state == "idle"
     assert store.execution_reports_for(execution.execution_id)[-1]["report_source"] == "codex_final"
+
+
+def test_programmatic_run_marks_synthetic_command_running(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    result = controller.handle({"cmd": "run", "task": "task-a", "prompt": "do work"})
+
+    command = store.get_command(store.get_execution(result["execution_id"]).command_id)
+    assert command.source_type == "controller"
+    assert command.status == "running"
+    assert command.finished_at is None
+
+
+def test_finalize_execution_is_idempotent_and_marks_command_finished_once(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-finalize-once",
+        "message_id": "msg-finalize-once",
+    }
+    result = controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+    execution = store.get_execution(result["execution_id"])
+    report_path = controller._output_path_for_execution(result["session_id"], result["execution_id"])
+    report_path.write_text(
+        '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
+        '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
+        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        % result["session_id"]
+    )
+
+    first_report, first_command = controller.finalize_execution(execution, {"exit_reason": "completed"})
+    second_report, second_command = controller.finalize_execution(execution, {"exit_reason": "completed"})
+
+    assert first_report == second_report
+    assert first_command.command_id == second_command.command_id
+    assert len(store.execution_reports_for(execution.execution_id)) == 1
+    command = store.get_command(execution.command_id)
+    assert command.status == "succeeded"
+
+
+def test_standard_run_claims_runtime_lock_before_runner_start(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    observed: dict[str, object] = {}
+
+    def on_start(**kwargs):
+        execution = kwargs["execution"]
+        observed["execution_id"] = execution.execution_id
+        observed["lock"] = store.get_runtime_lock()
+
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(on_start=on_start),
+        config=make_config(tmp_path),
+    )
+
+    controller.handle({"cmd": "run", "task": "task-a", "prompt": "do work"})
+
+    lock = observed["lock"]
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == observed["execution_id"]
+
+
+def test_standard_resume_claims_runtime_lock_before_runner_resume(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    observed: dict[str, object] = {}
+
+    def on_resume(**kwargs):
+        execution = kwargs["execution"]
+        observed["execution_id"] = execution.execution_id
+        observed["lock"] = store.get_runtime_lock()
+
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(on_resume=on_resume),
+        config=make_config(tmp_path),
+    )
+
+    controller.handle({"cmd": "resume", "session": "session-a", "prompt": "continue"})
+
+    lock = observed["lock"]
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == observed["execution_id"]
+
+
+def test_reconcile_stale_lock_does_not_clear_newer_owner(tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id="req-stale-owner", lock_state="running")
+    replacement: dict[str, str] = {}
+
+    def on_process_is_alive(**kwargs):
+        del kwargs
+        if replacement:
+            return False
+        store.create_task("task-b", "/tmp/task-b")
+        store.create_session("session-b", "task-b", "/tmp/task-b")
+        command = store.record_command(
+            source_type="mail",
+            sender="ops@example.com",
+            request_id="req-new-owner",
+            message_id="msg-new-owner",
+            parsed_command={"cmd": "run", "task": "task-b", "prompt": "replacement"},
+        )
+        store.claim_command(command.command_id)
+        newer = store.create_execution(command.command_id, "session-b")
+        store.transfer_lock_to(newer.execution_id, lock_state="running")
+        replacement["execution_id"] = newer.execution_id
+        return False
+
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(on_process_is_alive=on_process_is_alive),
+        config=make_config(tmp_path),
+    )
+
+    with pytest.raises(ControllerBusyError):
+        controller.handle({"cmd": "run", "task": "task-c", "cwd": "/tmp/task-c", "prompt": "retry"})
+
+    lock = store.get_runtime_lock()
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == replacement["execution_id"]
+
+
+def test_force_run_prevalidates_successor_before_interrupting_current_execution(tmp_path):
+    store = make_store(tmp_path)
+    execution_id = seed_active_execution(store, request_id="req-force-run-prevalidate", lock_state="running")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+
+    with pytest.raises(ValueError, match="new task requires both task and cwd"):
+        controller.handle({"cmd": "force-run", "task": "new-task", "prompt": "replace"})
+
+    lock = store.get_runtime_lock()
+    assert runner.interrupt_calls == 0
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == execution_id
+
+
+def test_force_resume_prevalidates_successor_before_interrupting_current_execution(tmp_path):
+    store = make_store(tmp_path)
+    execution_id = seed_active_execution(store, request_id="req-force-resume-prevalidate", lock_state="running")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+
+    with pytest.raises(ValueError, match="session/task mismatch"):
+        controller.handle(
+            {"cmd": "force-resume", "session": "session-a", "task": "task-b", "prompt": "continue"}
+        )
+
+    lock = store.get_runtime_lock()
+    assert runner.interrupt_calls == 0
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == execution_id
+
+
+def test_explicit_followup_task_without_session_does_not_fall_back_to_current_task(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_task("task-b", "/tmp/task-b")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    store.set_current_task("task-a")
+    runner = FakeRunner()
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+
+    with pytest.raises(ControllerError):
+        controller.handle({"cmd": "resume", "task": "task-b", "prompt": "continue"})
+
+    assert runner.resume_calls == 0
 
 
 def test_new_execution_does_not_reuse_prior_last_message_report(tmp_path):

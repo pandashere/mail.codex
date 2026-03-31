@@ -855,17 +855,29 @@ class Store:
             )
         self._lock_history.append(lock_state)
 
-    def clear_lock(self) -> None:
+    def clear_lock(self, *, expected_execution_id: str | None | object = _UNSET) -> bool:
         now = self._now()
+        updated = False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
+            where_clause = "singleton = 1"
+            params: list[Any] = ["idle", now]
+            if expected_execution_id is not _UNSET:
+                if expected_execution_id is None:
+                    where_clause += " AND active_execution_id IS NULL"
+                else:
+                    where_clause += " AND active_execution_id = ?"
+                    params.append(expected_execution_id)
+            cursor = conn.execute(
                 "UPDATE runtime_lock SET active_task_id = NULL, active_session_id = NULL, "
                 "active_command_id = NULL, active_execution_id = NULL, lock_state = ?, heartbeat_at = NULL, since = ? "
-                "WHERE singleton = 1",
-                ("idle", now),
+                f"WHERE {where_clause}",
+                params,
             )
-        self._lock_history.append("idle")
+            updated = cursor.rowcount > 0
+        if updated:
+            self._lock_history.append("idle")
+        return updated
 
     def lock_history(self) -> list[str]:
         return list(self._lock_history)
