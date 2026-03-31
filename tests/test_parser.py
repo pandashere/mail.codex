@@ -71,6 +71,7 @@ def test_prompt_preserves_blank_lines_indentation_and_quoted_lines():
         "> quoted line\n"
         "| pipe line\n"
         "task: prompt-task\n"
+        "final note\n"
         "[/codex-command]\n"
     )
     parsed = parse_email_command(
@@ -81,7 +82,7 @@ def test_prompt_preserves_blank_lines_indentation_and_quoted_lines():
         subject_prefix="[codex]",
         shared_secret="s3cr3t",
     )
-    expected_prompt = "line one\n\n    indented line\n> quoted line\n| pipe line\ntask: prompt-task"
+    expected_prompt = "line one\n\n    indented line\n> quoted line\n| pipe line\ntask: prompt-task\nfinal note"
     assert parsed.prompt == expected_prompt
 
 
@@ -166,6 +167,27 @@ def test_parse_command_after_known_preamble_lines():
     assert parsed.request_id == "req-107"
 
 
+def test_prompt_suffix_field_lines_rejected():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-109\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "line\n"
+        "session: sess-1\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
 def test_parsed_command_to_dict_returns_primitives():
     payload = (
         "[codex-command]\n"
@@ -187,8 +209,11 @@ def test_parsed_command_to_dict_returns_primitives():
         shared_secret="s3cr3t",
     )
     as_dict = parsed.to_dict()
-    assert as_dict["command"] == "status"
-    assert as_dict["command_args"] == ["verbose"]
-    assert as_dict["task_name"] == "mail-controller"
-    assert as_dict["cwd"] == "/tmp/mail-controller"
-    assert as_dict["prompt"] == "check status"
+    assert as_dict == {
+        "request-id": "req-108",
+        "cmd": "status verbose",
+        "task": "mail-controller",
+        "cwd": "/tmp/mail-controller",
+        "prompt": "check status",
+    }
+    assert "session" not in as_dict

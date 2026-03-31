@@ -7,6 +7,7 @@ from typing import Any, Iterable
 ENVELOPE_START = "[codex-command]"
 ENVELOPE_END = "[/codex-command]"
 _ALLOWED_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token", "prompt"}
+_PROMPT_SUFFIX_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token"}
 
 
 class ParseError(Exception):
@@ -24,15 +25,19 @@ class ParsedCommand:
     prompt: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "request_id": self.request_id,
-            "command": self.command,
-            "command_args": list(self.command_args),
-            "task_name": self.task_name,
-            "cwd": self.cwd,
-            "session_id": self.session_id,
-            "prompt": self.prompt,
+        result: dict[str, Any] = {
+            "request-id": self.request_id,
+            "cmd": " ".join([self.command, *self.command_args]) if self.command_args else self.command,
         }
+        if self.task_name:
+            result["task"] = self.task_name
+        if self.cwd:
+            result["cwd"] = self.cwd
+        if self.session_id:
+            result["session"] = self.session_id
+        if self.prompt:
+            result["prompt"] = self.prompt
+        return result
 
 
 def parse_email_command(
@@ -167,6 +172,7 @@ def validate_command_fields(fields: dict[str, str]) -> ParsedCommand:
     command_args = tuple(parts[1:])
 
     prompt = fields.get("prompt", "")
+    _reject_prompt_suffix(prompt)
 
     return ParsedCommand(
         request_id=request_id,
@@ -219,6 +225,27 @@ def _optional_field(fields: dict[str, str], name: str) -> str | None:
 def _is_quoted_line(line: str) -> bool:
     stripped = line.lstrip()
     return stripped.startswith(">") or stripped.startswith("|")
+
+
+def _reject_prompt_suffix(prompt: str) -> None:
+    if not prompt:
+        return
+    lines = prompt.splitlines()
+    index = len(lines) - 1
+    while index >= 0:
+        line = lines[index]
+        if not line.strip():
+            index -= 1
+            continue
+        clean = line.lstrip()
+        if clean.startswith(">") or clean.startswith("|"):
+            return
+        colon_index = clean.find(":")
+        if colon_index != -1:
+            key = clean[:colon_index].strip().lower()
+            if key in _PROMPT_SUFFIX_FIELDS:
+                raise ParseError("prompt ends with structured suffix")
+        break
 
 
 def _is_preamble_line(line: str) -> bool:
