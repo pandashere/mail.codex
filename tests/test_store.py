@@ -383,6 +383,148 @@ def test_latest_execution_report_prefers_existing_live_report_on_attached_at_tie
     assert store.latest_execution_report()["summary"] == "live-report"
 
 
+def test_initialize_normalizes_pre_source_priority_rows_for_tie_breaking(tmp_path: Path):
+    db_path = tmp_path / "legacy-reports.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                cwd TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                latest_session_id TEXT,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                codex_thread_id TEXT,
+                cwd TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE commands (
+                command_id TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL,
+                source_sender TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                source_message_id TEXT NOT NULL,
+                parsed_command_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                decision_reason TEXT NOT NULL DEFAULT '',
+                result_summary_json TEXT,
+                created_at TEXT NOT NULL,
+                finished_at TEXT,
+                UNIQUE (source_sender, request_id)
+            );
+
+            CREATE TABLE executions (
+                execution_id TEXT PRIMARY KEY,
+                command_id TEXT NOT NULL REFERENCES commands(command_id),
+                session_id TEXT NOT NULL REFERENCES sessions(session_id),
+                pid INTEGER,
+                process_group_id INTEGER,
+                last_message_path TEXT,
+                state TEXT NOT NULL,
+                exit_reason TEXT,
+                report_status TEXT,
+                report_payload_json TEXT,
+                report_attached_at TEXT,
+                last_event_at TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT
+            );
+
+            CREATE TABLE execution_reports (
+                report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+                report_status TEXT,
+                report_payload_json TEXT NOT NULL,
+                attached_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, name, cwd, latest_session_id, archived) VALUES (?, ?, ?, ?, ?)",
+            ("task-1", "task-a", "/tmp/task-a", None, 0),
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "session-1",
+                "task-1",
+                None,
+                "/tmp/task-a",
+                "idle",
+                "",
+                0,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO commands (command_id, source_type, source_sender, request_id, source_message_id, parsed_command_json, status, decision_reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("cmd-live", "mail", "ops@example.com", "req-live-old", "msg-live-old", '{"cmd":"run"}', "received", "", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO commands (command_id, source_type, source_sender, request_id, source_message_id, parsed_command_json, status, decision_reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("cmd-legacy", "mail", "ops@example.com", "req-legacy-old", "msg-legacy-old", '{"cmd":"run"}', "received", "", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO executions (execution_id, command_id, session_id, state, report_status, report_payload_json, report_attached_at, last_event_at, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "exec-live",
+                "cmd-live",
+                "session-1",
+                "ended",
+                "completed",
+                '{"report_source":"controller_fallback","summary":"live-report"}',
+                "2026-01-01T00:00:05+00:00",
+                "2026-01-01T00:00:05+00:00",
+                "2026-01-01T00:00:04+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO executions (execution_id, command_id, session_id, state, report_status, report_payload_json, report_attached_at, last_event_at, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "exec-legacy",
+                "cmd-legacy",
+                "session-1",
+                "ended",
+                "completed",
+                '{"report_source":"controller_fallback","summary":"legacy-report"}',
+                "2026-01-01T00:00:05+00:00",
+                "2026-01-01T00:00:05+00:00",
+                "2026-01-01T00:00:01+00:00",
+            ),
+        )
+        # Simulate a pre-source_priority database where a legacy row was inserted after a live row.
+        conn.execute(
+            "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) VALUES (?, ?, ?, ?)",
+            ("exec-live", "completed", '{"report_source":"controller_fallback","summary":"live-report"}', "2026-01-01T00:00:05+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) VALUES (?, ?, ?, ?)",
+            ("exec-legacy", "completed", '{"report_source":"controller_fallback","summary":"legacy-report"}', "2026-01-01T00:00:05+00:00"),
+        )
+
+    store = Store(db_path)
+    store.initialize()
+
+    assert store.latest_execution_report()["summary"] == "live-report"
+
+
 def test_initialize_marks_archived_latest_session_pointer_as_explicit_for_legacy_db(
     tmp_path: Path,
 ):
@@ -488,6 +630,80 @@ def test_initialize_repairs_existing_explicit_flag_column_for_archived_latest_po
                 1,
                 "2026-01-01T00:00:00+00:00",
                 "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    store = Store(db_path)
+    store.initialize()
+
+    task = store.get_task("task-a")
+    assert task.latest_session_is_explicit is True
+    assert store.get_latest_session_for_task("task-a").session_id == "session-archived"
+
+
+def test_initialize_repairs_archived_explicit_pointer_even_with_unarchived_sessions(
+    tmp_path: Path,
+):
+    db_path = tmp_path / "legacy-flagged-mixed.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                cwd TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                latest_session_id TEXT,
+                latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                codex_thread_id TEXT,
+                cwd TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (task_id, name, cwd, latest_session_id, latest_session_is_explicit, archived) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("task-1", "task-a", "/tmp/task-a", "session-archived", 0, 0),
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "session-archived",
+                "task-1",
+                None,
+                "/tmp/task-a",
+                "idle",
+                "",
+                1,
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "session-open",
+                "task-1",
+                None,
+                "/tmp/task-a",
+                "idle",
+                "",
+                0,
+                "2026-01-01T00:00:01+00:00",
+                "2026-01-01T00:00:01+00:00",
             ),
         )
 

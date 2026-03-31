@@ -130,11 +130,6 @@ class Store:
                 "    SELECT 1 FROM sessions "
                 "    WHERE sessions.session_id = tasks.latest_session_id "
                 "      AND sessions.archived = 1"
-                ") "
-                "AND NOT EXISTS ("
-                "    SELECT 1 FROM sessions AS other_sessions "
-                "    WHERE other_sessions.task_id = tasks.task_id "
-                "      AND other_sessions.archived = 0"
                 ")"
             )
             # Best-effort forward migration for older DBs: add report_attached_at if missing.
@@ -152,6 +147,10 @@ class Store:
                 conn.execute(
                     "ALTER TABLE execution_reports ADD COLUMN source_priority INTEGER NOT NULL DEFAULT 1"
                 )
+                # Pre-source_priority rows predate the live-vs-legacy distinction.
+                # Normalize them to legacy priority so newer live rows written after
+                # upgrade can outrank them, and use chronology tie-breakers below.
+                conn.execute("UPDATE execution_reports SET source_priority = 0")
             # Backfill legacy execution-local report storage into execution_reports.
             # This is idempotent and safe for partially migrated databases.
             legacy_rows = conn.execute(
@@ -569,8 +568,14 @@ class Store:
 
     def latest_execution_report(self) -> dict[str, Any] | None:
         row = self._connect().execute(
-            "SELECT report_payload_json FROM execution_reports "
-            "ORDER BY attached_at DESC, source_priority DESC, report_id DESC LIMIT 1"
+            "SELECT execution_reports.report_payload_json "
+            "FROM execution_reports "
+            "LEFT JOIN executions ON executions.execution_id = execution_reports.execution_id "
+            "ORDER BY execution_reports.attached_at DESC, "
+            "execution_reports.source_priority DESC, "
+            "executions.started_at DESC, "
+            "execution_reports.report_id DESC "
+            "LIMIT 1"
         ).fetchone()
         if row is None:
             # Backward-compat fallback (should be migrated on initialize).
