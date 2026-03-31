@@ -13,6 +13,9 @@ def verify_skill_installed(skill_dir: Path, skill_name: str) -> Path:
         "final JSON report",
         "execution_context.json",
         "task_context.md",
+        "report_schema_path",
+        "matches the report schema exactly",
+        "Do not add extra fields",
         "bootstrap_skill_loaded",
     ]
     if any(marker not in content for marker in required_markers):
@@ -29,5 +32,8 @@ def build_bootstrap_prompt(
     return (
         f"Use skill {skill_name}. "
         f"Read {execution_context_path}, {task_context_path}, and {checkpoint_path} before acting. "
-        "Acknowledge bootstrap_skill_loaded=true in the final JSON report."
+        f"In {execution_context_path}, locate report_schema_path and read that JSON Schema. "
+        "Do not rely on --output-schema being available (e.g. resume/query flows). "
+        "Your final JSON report must match the report schema exactly (no extra fields), "
+        "and include bootstrap_skill_loaded=true."
     )

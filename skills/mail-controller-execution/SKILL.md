@@ -19,8 +19,12 @@ Update `checkpoint.md` (checkpoint) as you reach major milestones and before any
 
 ## Final Report
 
-At completion, produce a final JSON report that includes:
+At completion, produce a final JSON report that matches the report schema exactly.
 
-- `bootstrap_skill_loaded`: `true`
-- References to `execution_context.json` and `task_context.md`
+Requirements:
 
+- Read `execution_context.json` and locate `report_schema_path`.
+- Read the JSON Schema file at `report_schema_path` and follow it as the source of truth.
+- The final JSON report must match the report schema exactly (no extra fields, no missing required fields).
+- Do not add extra fields. The validator rejects any unexpected keys.
+- Include `"bootstrap_skill_loaded": true` in the final JSON report.
