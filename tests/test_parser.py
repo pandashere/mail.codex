@@ -251,6 +251,27 @@ def test_reject_get_outlook_staging_before_envelope():
         )
 
 
+def test_reject_proton_mail_staging_rollout_before_envelope():
+    payload = (
+        "Sent with Proton Mail staging rollout\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-503a\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
 @pytest.mark.parametrize(
     "footer",
     [
@@ -394,6 +415,7 @@ def test_prompt_suffix_before_quoted_tail_lines_rejected():
     "signature_line",
     [
         "Sent from my iPhone",
+        "Sent from my iPad",
         "Sent with Proton Mail",
     ],
 )
@@ -423,6 +445,7 @@ def test_prompt_suffix_allows_signature_only_tail(signature_line):
     "signature_line",
     [
         "Sent from my iPhone",
+        "Sent from my iPad",
         "Sent with Proton Mail",
     ],
 )
