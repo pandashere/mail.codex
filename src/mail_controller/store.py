@@ -127,31 +127,32 @@ class Store:
             }
             if "report_attached_at" not in cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN report_attached_at TEXT")
-            # Backfill legacy report storage from executions -> execution_reports exactly once.
-            # V1 originally stored the latest report directly on executions; newer logic reads
-            # reports from execution_reports for monotonic ordering.
-            report_count_row = conn.execute(
-                "SELECT COUNT(1) AS n FROM execution_reports"
-            ).fetchone()
-            report_count = int(report_count_row["n"]) if report_count_row else 0
-            if report_count == 0:
-                legacy_rows = conn.execute(
-                    "SELECT execution_id, report_status, report_payload_json, "
-                    "COALESCE(report_attached_at, last_event_at, started_at) AS attached_at, rowid "
-                    "FROM executions WHERE report_payload_json IS NOT NULL "
-                    "ORDER BY attached_at ASC, rowid ASC"
-                ).fetchall()
-                for row in legacy_rows:
-                    conn.execute(
-                        "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (
-                            row["execution_id"],
-                            row["report_status"],
-                            row["report_payload_json"],
-                            row["attached_at"],
-                        ),
-                    )
+            # Backfill legacy execution-local report storage into execution_reports.
+            # This is idempotent and safe for partially migrated databases.
+            legacy_rows = conn.execute(
+                "SELECT execution_id, report_status, report_payload_json, "
+                "COALESCE(report_attached_at, last_event_at, started_at) AS attached_at, rowid "
+                "FROM executions "
+                "WHERE report_payload_json IS NOT NULL "
+                "AND NOT EXISTS ("
+                "    SELECT 1 FROM execution_reports "
+                "    WHERE execution_reports.execution_id = executions.execution_id "
+                "      AND execution_reports.report_payload_json = executions.report_payload_json "
+                "      AND execution_reports.attached_at = COALESCE(executions.report_attached_at, executions.last_event_at, executions.started_at)"
+                ") "
+                "ORDER BY attached_at ASC, rowid ASC"
+            ).fetchall()
+            for row in legacy_rows:
+                conn.execute(
+                    "INSERT INTO execution_reports (execution_id, report_status, report_payload_json, attached_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        row["execution_id"],
+                        row["report_status"],
+                        row["report_payload_json"],
+                        row["attached_at"],
+                    ),
+                )
             conn.execute(
                 "INSERT INTO runtime_lock (singleton, lock_state, since) VALUES (1, ?, ?) "
                 "ON CONFLICT(singleton) DO NOTHING",
@@ -258,10 +259,11 @@ class Store:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, task.task_id, None, cwd, "idle", int(archived), now, now),
             )
-            conn.execute(
-                "UPDATE tasks SET latest_session_id = ?, latest_session_is_explicit = 0 WHERE task_id = ?",
-                (session_id, task.task_id),
-            )
+            if not archived or not task.latest_session_is_explicit:
+                conn.execute(
+                    "UPDATE tasks SET latest_session_id = ?, latest_session_is_explicit = 0 WHERE task_id = ?",
+                    (session_id, task.task_id),
+                )
         return self.get_session(session_id)
 
     def create_new_session_for_run(self, task_name: str, cwd: str) -> Session:

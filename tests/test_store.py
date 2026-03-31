@@ -145,6 +145,21 @@ def test_get_latest_session_for_task_agrees_with_mark_session_current(tmp_path: 
     assert store.get_latest_session_for_task("task-a").session_id == "session-a"
 
 
+def test_create_archived_session_does_not_clobber_explicit_current_session(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    store.mark_session_current("session-a")
+
+    store.create_session("session-b", "task-a", "/tmp/task-a", archived=True)
+
+    task = store.get_task("task-a")
+    assert task.latest_session_id == "session-a"
+    assert store.get_latest_session_for_task("task-a").session_id == "session-a"
+    assert store.get_latest_session_for_task("task-a", include_archived=True).session_id == "session-a"
+
+
 def test_get_latest_session_for_task_ignores_archived_stale_latest_pointer_by_default(
     tmp_path: Path,
 ):
@@ -244,6 +259,45 @@ def test_latest_execution_report_breaks_ties_by_monotonic_attachment_order(tmp_p
     store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "second-attach"})
 
     assert store.latest_execution_report()["summary"] == "second-attach"
+
+
+def test_initialize_migrates_missing_legacy_reports_when_report_table_is_partial(
+    tmp_path: Path,
+):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    store.create_task("task-a", "/tmp/task-a")
+    session = store.create_session("session-a", "task-a", "/tmp/task-a")
+
+    cmd1 = store.record_command("mail", "ops@example.com", "req-legacy-1", "msg-legacy-1", {"cmd": "run"})
+    exec1 = store.create_execution(cmd1.command_id, session.session_id)
+    store.attach_report(exec1.execution_id, {"report_source": "controller_fallback", "summary": "new-report"})
+
+    cmd2 = store.record_command("mail", "ops@example.com", "req-legacy-2", "msg-legacy-2", {"cmd": "run"})
+    exec2 = store.create_execution(cmd2.command_id, session.session_id)
+    legacy_report = {"report_source": "controller_fallback", "summary": "legacy-report"}
+    legacy_attached_at = "2026-01-01T00:00:00+00:00"
+
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
+            "WHERE execution_id = ?",
+            (
+                "completed",
+                store._json(legacy_report),
+                legacy_attached_at,
+                legacy_attached_at,
+                exec2.execution_id,
+            ),
+        )
+
+    store.initialize()
+    store.initialize()
+
+    reports = store.execution_reports_for(exec2.execution_id)
+    assert len(reports) == 1
+    assert reports[0]["summary"] == "legacy-report"
 
 
 def test_mark_session_current_makes_archived_session_latest_by_default(tmp_path: Path):
