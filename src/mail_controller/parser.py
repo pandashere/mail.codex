@@ -8,7 +8,7 @@ ENVELOPE_START = "[codex-command]"
 ENVELOPE_END = "[/codex-command]"
 _ALLOWED_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token", "prompt"}
 _PROMPT_SUFFIX_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token"}
-_SIGNATURE_LINE_RE = re.compile(r"^sent (from|with) my .+", re.I)
+_SIGNATURE_LINE_RE = re.compile(r"^sent (from|with)(?: my)? .+", re.I)
 _FOOTER_LINE_RE = re.compile(r"^get outlook for .+", re.I)
 
 

@@ -167,7 +167,14 @@ def test_reject_command_after_known_wrapper_lines():
         )
 
 
-@pytest.mark.parametrize("footer", ["Sent from my iPhone", "Get Outlook for iOS"])
+@pytest.mark.parametrize(
+    "footer",
+    [
+        "Sent from my iPhone",
+        "Get Outlook for iOS",
+        "Sent with Proton Mail",
+    ],
+)
 def test_parse_command_after_signature_footer(footer):
     payload = (
         f"{footer}\n"
@@ -276,7 +283,14 @@ def test_prompt_suffix_before_quoted_tail_lines_rejected():
         )
 
 
-def test_prompt_suffix_allows_signature_only_tail():
+@pytest.mark.parametrize(
+    "signature_line",
+    [
+        "Sent from my iPhone",
+        "Sent with Proton Mail",
+    ],
+)
+def test_prompt_suffix_allows_signature_only_tail(signature_line):
     payload = (
         "[codex-command]\n"
         "request-id: req-111\n"
@@ -284,7 +298,7 @@ def test_prompt_suffix_allows_signature_only_tail():
         "token: s3cr3t\n"
         "prompt:\n"
         "check before footer\n"
-        "Sent from my iPhone\n"
+        f"{signature_line}\n"
         "[/codex-command]\n"
     )
     parsed = parse_email_command(
@@ -295,10 +309,17 @@ def test_prompt_suffix_allows_signature_only_tail():
         subject_prefix="[codex]",
         shared_secret="s3cr3t",
     )
-    assert parsed.prompt.endswith("Sent from my iPhone")
+    assert parsed.prompt.endswith(signature_line)
 
 
-def test_prompt_suffix_rejects_suffix_before_signature():
+@pytest.mark.parametrize(
+    "signature_line",
+    [
+        "Sent from my iPhone",
+        "Sent with Proton Mail",
+    ],
+)
+def test_prompt_suffix_rejects_suffix_before_signature(signature_line):
     payload = (
         "[codex-command]\n"
         "request-id: req-112\n"
@@ -307,7 +328,7 @@ def test_prompt_suffix_rejects_suffix_before_signature():
         "prompt:\n"
         "check before footer\n"
         "session: hidden-session\n"
-        "Sent from my iPhone\n"
+        f"{signature_line}\n"
         "[/codex-command]\n"
     )
     with pytest.raises(ParseError):
