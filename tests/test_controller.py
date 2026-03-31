@@ -420,6 +420,38 @@ def test_recover_failure_moves_system_into_lost_lock_safe_mode(tmp_path):
         controller.handle({"cmd": "force-run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
 
 
+def test_recover_with_missing_execution_requires_safe_mode_before_clearing(tmp_path):
+    store = make_store(tmp_path)
+    execution_id = seed_active_execution(store, request_id="req-recover-missing", lock_state="running")
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM executions WHERE execution_id = ?", (execution_id,))
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    with pytest.raises(RuntimeError, match="recovery_required"):
+        controller.handle({"cmd": "recover"})
+    assert store.get_runtime_lock().lock_state == "lost"
+
+    result = controller.handle({"cmd": "recover"})
+    assert result == {"lock_state": "idle", "recovered": True}
+    assert store.get_runtime_lock().lock_state == "idle"
+
+
+@pytest.mark.parametrize("lock_state", ["interrupting", "handoff"])
+def test_stale_transitional_locks_enter_safe_mode(lock_state, tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id=f"req-{lock_state}", lock_state=lock_state)
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(process_is_alive=False),
+        config=make_config(tmp_path),
+    )
+
+    with pytest.raises(RuntimeError, match="recovery_required"):
+        controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
+    assert store.get_runtime_lock().lock_state == "lost"
+
+
 def test_inbound_runtime_failure_is_recorded_as_rejected_for_replay(tmp_path):
     store = make_store(tmp_path)
     store.create_task("task-a", "/tmp/task-a")

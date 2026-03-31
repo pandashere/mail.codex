@@ -388,10 +388,14 @@ class Controller:
             raise
 
     def _handle_recover(self) -> dict[str, Any]:
+        lock = self.store.get_runtime_lock()
         execution = self._active_execution_ref()
         if execution is None:
+            if lock.lock_state != "lost":
+                self.store.set_lock_state(active_execution_id=None, lock_state="lost")
+                raise RuntimeError("recovery_required")
             self.store.clear_lock()
-            return {"lock_state": "idle"}
+            return {"lock_state": "idle", "recovered": True}
 
         if not self.runner.process_is_alive(execution):
             return self._recover_and_clear(execution, reason="process_missing")
@@ -414,6 +418,16 @@ class Controller:
         if lock.lock_state not in VISIBLE_LOCK_STATES:
             raise RuntimeError("recovery_required")
         if lock.lock_state == "lost":
+            raise RuntimeError("recovery_required")
+        if lock.lock_state in {"interrupting", "handoff"}:
+            execution = self._active_execution_ref()
+            if execution is None:
+                self.store.set_lock_state(active_execution_id=None, lock_state="lost")
+            else:
+                self.store.set_lock_state(
+                    active_execution_id=execution.execution_id,
+                    lock_state="lost",
+                )
             raise RuntimeError("recovery_required")
         if lock.lock_state != "running":
             return
