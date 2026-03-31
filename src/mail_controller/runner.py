@@ -98,9 +98,28 @@ class CodexRunner:
         pid = getattr(execution, "pid", None)
         if pid is None:
             return {"exit_reason": "failed", "state": "ended"}
+        try:
+            waited_pid, status = os.waitpid(int(pid), os.WNOHANG)
+        except ChildProcessError:
+            waited_pid, status = 0, 0
+        if waited_pid == 0:
+            if self.process_is_alive(execution):
+                return None
+            return {"exit_reason": "failed", "state": "ended"}
+        if os.WIFEXITED(status):
+            exit_code = os.WEXITSTATUS(status)
+            exit_reason = "completed" if exit_code == 0 else "failed"
+            return {"exit_reason": exit_reason, "state": "ended"}
+        if os.WIFSIGNALED(status):
+            signum = os.WTERMSIG(status)
+            if signum in {signal.SIGINT, signal.SIGTERM}:
+                return {"exit_reason": "interrupted", "state": "ended"}
+            if signum == signal.SIGKILL:
+                return {"exit_reason": "force_killed", "state": "ended"}
+            return {"exit_reason": "failed", "state": "ended"}
         if self.process_is_alive(execution):
             return None
-        return {"exit_reason": "completed", "state": "ended"}
+        return {"exit_reason": "failed", "state": "ended"}
 
     def process_is_alive(self, execution: Any) -> bool:
         pid = getattr(execution, "pid", None)

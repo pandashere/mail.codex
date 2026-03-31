@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from mail_controller.cli import main
+import pytest
+
 from mail_controller.controller import ControllerBusyError
 
 
@@ -48,8 +50,9 @@ def test_service_sends_terminal_report_reply(service_harness):
     assert any("report_source" in message.get_content() for message in service_harness.smtp.sent_messages)
 
 
-def test_service_sends_reject_reply_on_busy_or_recovery_required(service_harness):
-    service_harness.controller.force_error = ControllerBusyError("busy")
+@pytest.mark.parametrize("error", [ControllerBusyError("busy"), RuntimeError("recovery_required")])
+def test_service_sends_reject_reply_on_busy_or_recovery_required(service_harness, error):
+    service_harness.controller.force_error = error
     service_harness.process_mail(
         """
         [codex-command]

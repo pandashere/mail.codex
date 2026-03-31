@@ -1,6 +1,6 @@
 # Mail Controller
 
-A tiny CLI shim that will eventually orchestrate email-driven tasks inside Codex. The bootstrap defines the parser, CLI scripts, and a smoke test so future work can grow in a structured workspace.
+Mail Controller is an outbound-only Codex control plane that accepts structured email commands, enforces a single active execution, and sends structured completion or fallback reports back through SMTP.
 
 ## Setup
 
@@ -19,38 +19,34 @@ pip install --upgrade pip setuptools wheel
 pip install -e '.[dev]'
 ```
 
-## Running the smoke test
+## Targeted checks
 
-The smoke test verifies that the CLI exposes the required subcommands:
+The CLI smoke test verifies that the required operational subcommands exist:
 
 ```bash
 pytest tests/test_cli_smoke.py -q
 ```
 
-After installing in editable mode or running `pip install -e .[dev]`, simply rerun the same command inside the activated `.venv`.
-
-## End-to-end acceptance test
-
-The acceptance flow test covers run/query behavior and quoted-command rejection through the service harness:
+The end-to-end acceptance test covers run/query behavior and quoted-command rejection through the service harness:
 
 ```bash
 pytest tests/test_e2e_mail_flow.py -q
 ```
 
-## Operations guide
-
-For required environment variables and recovery workflow, see:
+For operational setup, required environment, and recovery workflow, see:
 
 - `docs/operations/email-setup.md`
 
 ## CLI usage
 
-After installing the package via `pip install -e .[dev]`, you can run the CLI script:
+After installing the package via `pip install -e .[dev]`, you can run:
 
 ```
 mail-controller poll-once
-mail-controller serve
+mail-controller serve --interval-seconds 30
 mail-controller recover
 ```
 
-All commands currently only parse arguments and exit successfully; business logic will follow in later work.
+- `poll-once` processes a single IMAP batch and drains any completed executions.
+- `serve` loops over poll-and-drain using the configured or explicit interval.
+- `recover` asks the controller to reconcile or clear a lost/stale lock.

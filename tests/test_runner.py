@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 
 from mail_controller.runner import CodexRunner
@@ -67,3 +68,25 @@ def test_interrupt_accepts_execution_refs_without_process_handle(tmp_path: Path)
     outcome = runner.interrupt(execution, grace_seconds=0.1, hard_stop_seconds=0.1)
 
     assert outcome.exit_reason == "force_killed"
+
+
+def test_poll_marks_zero_exit_children_completed(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin=sys.executable, work_root=tmp_path)
+    handle = runner._spawn([sys.executable, "-c", "raise SystemExit(0)"], cwd=tmp_path)
+    time.sleep(0.05)
+    execution = SimpleNamespace(pid=handle.pid, process_group_id=handle.process_group_id)
+
+    outcome = runner.poll(execution)
+
+    assert outcome == {"exit_reason": "completed", "state": "ended"}
+
+
+def test_poll_marks_nonzero_exit_children_failed(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin=sys.executable, work_root=tmp_path)
+    handle = runner._spawn([sys.executable, "-c", "raise SystemExit(3)"], cwd=tmp_path)
+    time.sleep(0.05)
+    execution = SimpleNamespace(pid=handle.pid, process_group_id=handle.process_group_id)
+
+    outcome = runner.poll(execution)
+
+    assert outcome == {"exit_reason": "failed", "state": "ended"}
