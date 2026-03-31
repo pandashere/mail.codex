@@ -537,11 +537,17 @@ class Store:
 
     def bind_process_identity(self, execution_id: str, pid: int, process_group_id: int) -> None:
         self.get_execution(execution_id)
+        if pid <= 0:
+            raise ValueError("pid must be positive")
+        if process_group_id <= 0:
+            raise ValueError("process_group_id must be positive")
+        now = self._now()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "UPDATE executions SET pid = ?, process_group_id = ? WHERE execution_id = ?",
-                (pid, process_group_id, execution_id),
+                "UPDATE executions SET pid = ?, process_group_id = ?, state = ?, last_event_at = ? "
+                "WHERE execution_id = ?",
+                (pid, process_group_id, "running", now, execution_id),
             )
 
     def finish_execution(self, execution_id: str, outcome: dict[str, Any]) -> Execution:

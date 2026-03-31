@@ -90,3 +90,30 @@ def test_poll_marks_nonzero_exit_children_failed(tmp_path: Path) -> None:
     outcome = runner.poll(execution)
 
     assert outcome == {"exit_reason": "failed", "state": "ended"}
+
+
+def test_poll_leaves_starting_execution_without_pid_pending(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin="codex", work_root=tmp_path)
+    execution = SimpleNamespace(state="starting", pid=None, process_group_id=None)
+
+    outcome = runner.poll(execution)
+
+    assert outcome is None
+
+
+def test_interrupt_returns_lost_without_process_group_identity(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin="codex", work_root=tmp_path)
+    execution = SimpleNamespace(pid=None, process_group_id=None)
+
+    outcome = runner.interrupt(execution, grace_seconds=0.1, hard_stop_seconds=0.1)
+
+    assert outcome.exit_reason == "lost"
+
+
+def test_interrupt_returns_lost_for_nonpositive_process_group_identity(tmp_path: Path) -> None:
+    runner = CodexRunner(codex_bin="codex", work_root=tmp_path)
+    execution = SimpleNamespace(pid=123, process_group_id=0)
+
+    outcome = runner.interrupt(execution, grace_seconds=0.1, hard_stop_seconds=0.1)
+
+    assert outcome.exit_reason == "lost"

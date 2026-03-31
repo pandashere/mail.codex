@@ -57,6 +57,16 @@ class MailControllerService:
                 )
                 self._mark_message_seen(envelope)
                 continue
+            if self._is_reject_result(result):
+                error_text = str(result.get("error") or result.get("status") or "rejected")
+                self.email_adapter.send_reply(
+                    to_address=str(envelope["sender"]),
+                    subject=f"{self.config.subject_prefix} rejected",
+                    body=self.reporting.render_reject(RuntimeError(error_text)),
+                    request_id=str(envelope["request_id"]),
+                )
+                self._mark_message_seen(envelope)
+                continue
 
             self.email_adapter.send_reply(
                 to_address=str(envelope["sender"]),
@@ -68,6 +78,10 @@ class MailControllerService:
 
     def drain_running_executions(self) -> None:
         for execution in self.store.list_nonterminal_executions():
+            if execution.state == "starting":
+                continue
+            if execution.pid is None or execution.process_group_id is None:
+                continue
             outcome = self.runner.poll(execution)
             if outcome is None:
                 continue
@@ -106,6 +120,11 @@ class MailControllerService:
     def _command_name(parsed_command: dict[str, Any]) -> str:
         command_name = str(parsed_command.get("cmd", "")).strip()
         return command_name or "run"
+
+    @staticmethod
+    def _is_reject_result(result: dict[str, Any]) -> bool:
+        status = str(result.get("status", "")).strip()
+        return status in {"rejected", "failed", "recovery_required"}
 
     def _mark_message_seen(self, envelope: dict[str, Any]) -> None:
         imap_uid = envelope.get("imap_uid")

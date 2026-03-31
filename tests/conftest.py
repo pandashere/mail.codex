@@ -245,6 +245,13 @@ class _HarnessRunner:
         self._polled_execution_ids.add(execution_id)
         return {"exit_reason": "completed", "state": "ended"}
 
+    def capture_thread_id(self, started: object, *, default: str = "", timeout_seconds: float = 0.1) -> str:
+        del timeout_seconds
+        thread_id = getattr(started, "codex_thread_id", "") or ""
+        if thread_id:
+            return str(thread_id)
+        return default
+
     def process_is_alive(self, execution: object) -> bool:
         del execution
         return False

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
@@ -18,6 +19,7 @@ from mail_controller.store import Session, Store
 TERMINAL_COMMAND_STATUSES = {"succeeded", "failed", "rejected"}
 VISIBLE_LOCK_STATES = {"idle", "running", "interrupting", "handoff", "lost"}
 BUSY_REJECT_COMMANDS = {"run", "resume", "query", "switch", "archive-session"}
+STARTING_RECOVERY_GRACE_SECONDS = 5.0
 
 
 class ControllerError(RuntimeError):
@@ -45,6 +47,7 @@ class _ExecutionRef:
     session_id: str
     task_name: str
     cwd: str
+    state: str
     pid: int | None
     process_group_id: int | None
     last_message_path: Path
@@ -152,6 +155,18 @@ class Controller:
             with self._command_scope(command.command_id):
                 result = self.handle(canonical.raw)
         except Exception as exc:
+            current = self.store.get_command(command.command_id)
+            if current.status in TERMINAL_COMMAND_STATUSES:
+                return current.result_summary or {"status": current.status}
+            if str(exc) == "recovery_required":
+                recovery_result = {"status": "recovery_required", "error": "recovery_required"}
+                self.store.mark_command_finished(
+                    command.command_id,
+                    status="failed",
+                    result_summary=recovery_result,
+                    decision_reason="recovery_required",
+                )
+                return recovery_result
             rejection = {"status": "rejected", "error": str(exc)}
             self.store.mark_command_finished(
                 command.command_id,
@@ -159,14 +174,16 @@ class Controller:
                 result_summary=rejection,
                 decision_reason=str(exc),
             )
-            raise
+            return rejection
 
         if not self._result_has_live_execution(result):
-            self.store.mark_command_finished(
-                command.command_id,
-                status="succeeded",
-                result_summary=result,
-            )
+            current = self.store.get_command(command.command_id)
+            if current.status not in TERMINAL_COMMAND_STATUSES:
+                self.store.mark_command_finished(
+                    command.command_id,
+                    status="succeeded",
+                    result_summary=result,
+                )
         return result
 
     def finalize_execution(self, execution: Any, outcome: dict[str, Any] | Any) -> tuple[dict[str, Any], Any]:
@@ -422,13 +439,30 @@ class Controller:
 
     def _handle_recover(self) -> dict[str, Any]:
         execution = self._active_execution_ref()
+        lock = self.store.get_runtime_lock()
         if execution is None:
-            lock = self.store.get_runtime_lock()
             if lock.active_execution_id is not None:
                 raise RuntimeError("recovery_required")
             self.store.clear_lock(expected_execution_id=None)
             return {"lock_state": "idle"}
 
+        if execution.state == "starting" or execution.pid is None or execution.process_group_id is None:
+            if lock.lock_state == "lost":
+                raise RuntimeError("recovery_required")
+            if self._starting_execution_is_stale(execution):
+                refreshed_execution = self._refresh_execution_ref(execution.execution_id)
+                refreshed_lock = self.store.get_runtime_lock()
+                if (
+                    refreshed_lock.active_execution_id != execution.execution_id
+                    or refreshed_execution.state != "starting"
+                    or refreshed_execution.pid is not None
+                    or refreshed_execution.process_group_id is not None
+                ):
+                    execution = refreshed_execution
+                else:
+                    return self._recover_and_clear(refreshed_execution, reason="startup_missing")
+            if execution.state == "starting" or execution.pid is None or execution.process_group_id is None:
+                raise ControllerBusyError("busy")
         if not self.runner.process_is_alive(execution):
             return self._recover_and_clear(execution, reason="process_missing")
         if self.runner.kill_orphan(execution):
@@ -442,6 +476,14 @@ class Controller:
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
         self.store.attach_report(execution.execution_id, report)
+        command = self.store.get_command(execution.command_id)
+        if command.status not in TERMINAL_COMMAND_STATUSES:
+            self.store.mark_command_finished(
+                command.command_id,
+                status="failed",
+                result_summary={"status": "failed", "final_report": report},
+                decision_reason=reason,
+            )
         self.store.clear_lock(expected_execution_id=execution.execution_id)
         return {"lock_state": "idle", "recovered": True, "final_report": report}
 
@@ -479,6 +521,8 @@ class Controller:
             if for_handoff:
                 return {}
             return {"status": "idle", "lock_state": "idle"}
+        if execution.state == "starting" or execution.pid is None or execution.process_group_id is None:
+            raise ControllerBusyError("busy")
         self.store.set_lock_state(
             active_execution_id=execution.execution_id,
             lock_state="interrupting",
@@ -537,6 +581,7 @@ class Controller:
         execution = self.store.create_execution(
             self._ensure_command_id(command),
             session.session_id,
+            state="starting",
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
@@ -571,15 +616,17 @@ class Controller:
             )
             raise RuntimeError("successor_start_failed")
 
-        if update_current:
-            self.store.mark_session_current(session.session_id)
-        thread_id = getattr(started, "codex_thread_id", "")
-        if thread_id:
-            self.store.bind_codex_thread_id(session.session_id, thread_id)
-        self.store.bind_process_identity(
-            execution.execution_id,
-            int(getattr(started, "pid")),
-            int(getattr(started, "process_group_id")),
+        self._bind_started_execution_identity(
+            execution_id=execution.execution_id,
+            started=started,
+            task_name=task_name,
+            session_id=session.session_id,
+            cwd=session.cwd,
+        )
+        self._finalize_started_session_metadata(
+            session_id=session.session_id,
+            started=started,
+            update_current=update_current,
         )
         return {
             "status": "started",
@@ -604,6 +651,7 @@ class Controller:
         execution = self.store.create_execution(
             self._ensure_command_id(command),
             session.session_id,
+            state="starting",
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
@@ -637,15 +685,20 @@ class Controller:
             )
             raise RuntimeError("successor_start_failed")
 
-        if update_current:
-            self.store.mark_session_current(session.session_id)
-        thread_id = getattr(started, "codex_thread_id", "")
-        if thread_id:
-            self.store.bind_codex_thread_id(session.session_id, thread_id)
-        self.store.bind_process_identity(
-            execution.execution_id,
-            int(getattr(started, "pid")),
-            int(getattr(started, "process_group_id")),
+        self._bind_started_execution_identity(
+            execution_id=execution.execution_id,
+            started=started,
+            task_name=task_name,
+            session_id=session.session_id,
+            cwd=session.cwd,
+        )
+        self._finalize_started_session_metadata(
+            session_id=session.session_id,
+            started=started,
+            update_current=update_current,
+            default_thread_id=str(
+                getattr(session, "codex_thread_id", "") or getattr(session, "session_id", "")
+            ),
         )
         return {
             "status": "resumed",
@@ -760,10 +813,95 @@ class Controller:
             session_id=session_id,
             task_name=task_name,
             cwd=session.cwd,
+            state=str(getattr(execution, "state", "running")),
             pid=getattr(execution, "pid", None),
             process_group_id=getattr(execution, "process_group_id", None),
             last_message_path=last_message_path,
         )
+
+    def _refresh_execution_ref(self, execution_id: str) -> _ExecutionRef:
+        return self._execution_ref_from_any(self.store.get_execution(execution_id))
+
+    def _starting_execution_is_stale(self, execution: _ExecutionRef) -> bool:
+        if execution.state != "starting":
+            return False
+        try:
+            started_at_raw = str(self.store.get_execution(execution.execution_id).started_at)
+            started_at = datetime.fromisoformat(started_at_raw)
+        except (ValueError, TypeError):
+            return True
+        return (datetime.now(timezone.utc) - started_at).total_seconds() >= STARTING_RECOVERY_GRACE_SECONDS
+
+    def _bind_started_execution_identity(
+        self,
+        *,
+        execution_id: str,
+        started: Any,
+        task_name: str,
+        session_id: str,
+        cwd: str,
+    ) -> None:
+        try:
+            pid = int(getattr(started, "pid"))
+            process_group_id = int(getattr(started, "process_group_id"))
+            self.store.bind_process_identity(execution_id, pid, process_group_id)
+        except Exception as exc:
+            if not self._abort_started_process(started):
+                self.store.set_lock_state(
+                    active_execution_id=execution_id,
+                    lock_state="lost",
+                )
+                raise RuntimeError("recovery_required") from exc
+            self._persist_start_failure(
+                execution_id=execution_id,
+                task_name=task_name,
+                session_id=session_id,
+                cwd=cwd,
+                error=f"runner identity binding failed: {exc}",
+            )
+            raise RuntimeError("successor_start_failed") from exc
+
+    def _finalize_started_session_metadata(
+        self,
+        *,
+        session_id: str,
+        started: Any,
+        update_current: bool,
+        default_thread_id: str = "",
+    ) -> None:
+        if update_current:
+            try:
+                self.store.mark_session_current(session_id)
+            except sqlite3.Error:
+                pass
+        try:
+            thread_id = self.runner.capture_thread_id(started, default=default_thread_id)
+        except Exception:
+            thread_id = default_thread_id
+        if not thread_id:
+            return
+        try:
+            self.store.bind_codex_thread_id(session_id, thread_id)
+        except sqlite3.Error:
+            pass
+
+    def _abort_started_process(self, started: Any) -> bool:
+        try:
+            pid = int(getattr(started, "pid"))
+            process_group_id = int(getattr(started, "process_group_id"))
+        except Exception:
+            return False
+        if pid <= 0 or process_group_id <= 0:
+            return False
+        try:
+            outcome = self.runner.interrupt(
+                started,
+                0.0,
+                self.config.interrupt_hard_stop_seconds,
+            )
+        except Exception:
+            return False
+        return getattr(outcome, "exit_reason", "lost") != "lost"
 
     def _task_name_and_cwd_for_session(self, session: Session) -> tuple[str, str]:
         with self.store._connect() as conn:  # type: ignore[attr-defined]

@@ -32,6 +32,10 @@ class FakeRunner:
         resume_succeeds: bool | None = None,
         start_raises: bool = False,
         resume_raises: bool = False,
+        started_pid: int = 111,
+        started_process_group_id: int = 222,
+        resumed_pid: int = 333,
+        resumed_process_group_id: int = 444,
         on_start: object | None = None,
         on_resume: object | None = None,
         on_interrupt: object | None = None,
@@ -45,6 +49,10 @@ class FakeRunner:
         self.resume_succeeds = start_succeeds if resume_succeeds is None else resume_succeeds
         self.start_raises = start_raises
         self.resume_raises = resume_raises
+        self.started_pid = started_pid
+        self.started_process_group_id = started_process_group_id
+        self.resumed_pid = resumed_pid
+        self.resumed_process_group_id = resumed_process_group_id
         self.on_start = on_start
         self.on_resume = on_resume
         self.on_interrupt = on_interrupt
@@ -73,14 +81,14 @@ class FakeRunner:
             return FakeStartResult(
                 started=False,
                 codex_thread_id=self.started_thread_id,
-                pid=111,
-                process_group_id=222,
+                pid=self.started_pid,
+                process_group_id=self.started_process_group_id,
             )
         return FakeStartResult(
             started=True,
             codex_thread_id=self.started_thread_id,
-            pid=111,
-            process_group_id=222,
+            pid=self.started_pid,
+            process_group_id=self.started_process_group_id,
         )
 
     def resume(self, *, execution: object, session: object, prompt: str, output_path: Path) -> FakeStartResult:
@@ -98,35 +106,35 @@ class FakeRunner:
             return FakeStartResult(
                 started=False,
                 codex_thread_id=self.started_thread_id,
-                pid=333,
-                process_group_id=444,
+                pid=self.resumed_pid,
+                process_group_id=self.resumed_process_group_id,
             )
         return FakeStartResult(
             started=True,
             codex_thread_id=self.started_thread_id,
-            pid=333,
-            process_group_id=444,
+            pid=self.resumed_pid,
+            process_group_id=self.resumed_process_group_id,
         )
 
     def interrupt(self, execution: object, grace_seconds: float, hard_stop_seconds: float) -> FakeInterruptOutcome:
         del grace_seconds, hard_stop_seconds
-        assert getattr(execution, "pid", None) is not None
-        assert getattr(execution, "process_group_id", None) is not None
+        assert (getattr(execution, "pid", None) or 0) > 0
+        assert (getattr(execution, "process_group_id", None) or 0) > 0
         self.interrupt_calls += 1
         if callable(self.on_interrupt):
             self.on_interrupt(execution=execution)
         return FakeInterruptOutcome(exit_reason=self.interrupt_exit_reason)
 
     def process_is_alive(self, execution: object) -> bool:
-        assert getattr(execution, "pid", None) is not None
-        assert getattr(execution, "process_group_id", None) is not None
+        assert (getattr(execution, "pid", None) or 0) > 0
+        assert (getattr(execution, "process_group_id", None) or 0) > 0
         if callable(self.on_process_is_alive):
             return bool(self.on_process_is_alive(execution=execution))
         return self.process_is_alive_value
 
     def kill_orphan(self, execution: object) -> bool:
-        assert getattr(execution, "pid", None) is not None
-        assert getattr(execution, "process_group_id", None) is not None
+        assert (getattr(execution, "pid", None) or 0) > 0
+        assert (getattr(execution, "process_group_id", None) or 0) > 0
         self.kill_orphan_calls += 1
         return self.kill_succeeds
 
@@ -137,6 +145,13 @@ class FakeRunner:
             return None
         self._polled_execution_ids.add(execution_id)
         return {"exit_reason": "completed", "state": "ended"}
+
+    def capture_thread_id(self, started: object, *, default: str = "", timeout_seconds: float = 0.1) -> str:
+        del timeout_seconds
+        thread_id = getattr(started, "codex_thread_id", "") or ""
+        if thread_id:
+            return str(thread_id)
+        return default
 
 
 class FakeBootstrap:

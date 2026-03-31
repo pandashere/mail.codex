@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from mail_controller.cli import main
 import pytest
 
@@ -69,6 +71,59 @@ def test_service_marks_processed_command_mail_seen(service_harness):
 
     assert service_harness.email_adapter.marked_uids == ["uid-req-302"]
     assert len(service_harness.smtp.sent_messages) == first_count
+
+
+def test_service_drain_skips_starting_execution_without_process_identity(service_harness):
+    store = service_harness.store
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-starting-drain",
+        message_id="msg-starting-drain",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    execution = store.create_execution(command.command_id, "session-a", state="starting")
+    with store._connect() as conn:  # type: ignore[attr-defined]
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE executions SET last_message_path = ? WHERE execution_id = ?",
+            (str(Path("/tmp/starting-report.json")), execution.execution_id),
+        )
+
+    service_harness.drain_running_executions()
+
+    refreshed = store.get_execution(execution.execution_id)
+    assert refreshed.ended_at is None
+    assert refreshed.state == "starting"
+    assert service_harness.smtp.sent_messages == []
+
+
+def test_service_sends_reject_reply_for_cached_recovery_required_result(service_harness, monkeypatch):
+    def return_recovery_required(envelope, parsed_command):
+        del envelope, parsed_command
+        return {"status": "recovery_required", "error": "recovery_required"}
+
+    monkeypatch.setattr(service_harness.controller, "handle_inbound", return_recovery_required)
+    reply = service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-303
+        cmd: run
+        task: mail-controller
+        cwd: /tmp/mail-controller
+        token: s3cr3t
+        prompt:
+        start the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] run",
+    )
+
+    assert "[codex] rejected" in reply
+    assert "recovery_required" in reply
 
 
 @pytest.mark.parametrize("error", [ControllerBusyError("busy"), RuntimeError("recovery_required")])
