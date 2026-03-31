@@ -7,12 +7,15 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+from typing import Any
 
 
 @dataclass(frozen=True)
 class RunnerStartResult:
     started: bool
     codex_thread_id: str
+    pid: int
+    process_group_id: int
 
 
 @dataclass
@@ -58,7 +61,65 @@ class CodexRunner:
 
     def parse_start_result(self, json_line: str) -> RunnerStartResult:
         payload = json.loads(json_line)
-        return RunnerStartResult(started=True, codex_thread_id=payload["thread_id"])
+        return RunnerStartResult(
+            started=True,
+            codex_thread_id=str(payload["thread_id"]),
+            pid=-1,
+            process_group_id=-1,
+        )
+
+    def start(self, *, execution: Any, session: Any, prompt: str, schema_path: Path, output_path: Path) -> RunnerStartResult:
+        del execution
+        argv = self.build_run_argv(prompt=prompt, schema_path=schema_path, output_path=output_path)
+        handle = self._spawn(argv, cwd=Path(str(getattr(session, "cwd"))))
+        thread_id = self._read_thread_id(handle.process)
+        return RunnerStartResult(
+            started=True,
+            codex_thread_id=thread_id,
+            pid=handle.pid,
+            process_group_id=handle.process_group_id,
+        )
+
+    def resume(self, *, execution: Any, session: Any, prompt: str, output_path: Path) -> RunnerStartResult:
+        del execution
+        session_id = str(getattr(session, "codex_thread_id", "") or getattr(session, "session_id", ""))
+        argv = self.build_resume_argv(session_id=session_id, prompt=prompt, output_path=output_path)
+        handle = self._spawn(argv, cwd=Path(str(getattr(session, "cwd"))))
+        thread_id = self._read_thread_id(handle.process) or session_id
+        return RunnerStartResult(
+            started=True,
+            codex_thread_id=thread_id,
+            pid=handle.pid,
+            process_group_id=handle.process_group_id,
+        )
+
+    def poll(self, execution: Any) -> dict[str, str] | None:
+        pid = getattr(execution, "pid", None)
+        if pid is None:
+            return {"exit_reason": "failed", "state": "ended"}
+        if self.process_is_alive(execution):
+            return None
+        return {"exit_reason": "completed", "state": "ended"}
+
+    def process_is_alive(self, execution: Any) -> bool:
+        pid = getattr(execution, "pid", None)
+        if pid is None:
+            return False
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except OSError:
+            return False
+
+    def kill_orphan(self, execution: Any) -> bool:
+        process_group_id = getattr(execution, "process_group_id", None)
+        if process_group_id is None:
+            return False
+        try:
+            os.killpg(int(process_group_id), signal.SIGKILL)
+        except OSError:
+            return False
+        return True
 
     def start_fake_long_running(self, argv: list[str]) -> RunnerHandle:
         handle = self._spawn([self.codex_bin, *argv], cwd=self.work_root)
@@ -117,3 +178,22 @@ class CodexRunner:
         ready, _, _ = select.select([stdout.fileno()], [], [], max(timeout_seconds, 0.0))
         if ready:
             stdout.readline()
+
+    def _read_thread_id(self, process: subprocess.Popen[str]) -> str:
+        stdout = process.stdout
+        if stdout is None:
+            return ""
+        ready, _, _ = select.select([stdout.fileno()], [], [], 0.1)
+        if not ready:
+            return ""
+        line = stdout.readline().strip()
+        if not line:
+            return ""
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            return ""
+        thread_id = payload.get("thread_id")
+        if isinstance(thread_id, str):
+            return thread_id
+        return ""

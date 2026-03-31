@@ -9,18 +9,29 @@ import re
 from typing import Any
 
 from mail_controller.config import Config
-from mail_controller.parser import ParseError, ParsedCommand, parse_email_command
+from mail_controller.parser import ParseError, parse_email_command
 
 
 _REQUEST_ID_RE = re.compile(r"^\s*request-id:\s*(\S+)\s*$", re.IGNORECASE | re.MULTILINE)
 
 
+class TransportError(RuntimeError):
+    """Raised when an IMAP transport operation fails."""
+
+
 @dataclass(frozen=True)
 class InboundMessage:
-    request_id: str
-    sender: str
+    envelope: dict[str, str]
     subject: str
-    parsed_command: ParsedCommand
+    parsed_command: dict[str, Any]
+
+    @property
+    def request_id(self) -> str:
+        return self.envelope["request_id"]
+
+    @property
+    def sender(self) -> str:
+        return self.envelope["sender"]
 
 
 class EmailAdapter:
@@ -37,16 +48,20 @@ class EmailAdapter:
             return messages
 
         for uid in data[0].split():
-            raw = self._fetch_rfc822(uid)
             try:
-                parsed = self._parse_if_command(raw)
+                raw = self._fetch_rfc822(uid)
+            except TransportError:
+                continue
+            try:
+                parsed = self._parse_if_command(raw, uid)
             except ParseError as exc:
-                self.send_reply(
-                    to_address=self._extract_sender(raw),
-                    subject=f"{self.config.subject_prefix} rejected",
-                    body=f"rejected: {exc}",
-                    request_id=self._best_effort_request_id(raw),
-                )
+                if self._should_reject_parse_error(raw):
+                    self.send_reply(
+                        to_address=self._extract_sender(raw),
+                        subject=f"{self.config.subject_prefix} rejected",
+                        body=f"rejected: {exc}",
+                        request_id=self._best_effort_request_id(raw),
+                    )
                 continue
             messages.append(parsed)
         return messages
@@ -62,7 +77,7 @@ class EmailAdapter:
             message.set_content(body)
         self.smtp.send_message(message)
 
-    def _parse_if_command(self, raw: bytes) -> InboundMessage:
+    def _parse_if_command(self, raw: bytes, uid: bytes) -> InboundMessage:
         message = BytesParser(policy=policy.default).parsebytes(raw)
         sender = parseaddr(message.get("From", ""))[1]
         subject = message.get("Subject", "")
@@ -75,20 +90,24 @@ class EmailAdapter:
             shared_secret=self.config.shared_secret,
         )
         return InboundMessage(
-            request_id=parsed.request_id,
-            sender=sender,
+            envelope={
+                "source_type": "mail",
+                "sender": sender,
+                "request_id": parsed.request_id,
+                "message_id": self._message_id(message, uid),
+            },
             subject=subject,
-            parsed_command=parsed,
+            parsed_command=parsed.to_dict(),
         )
 
     def _fetch_rfc822(self, uid: bytes) -> bytes:
         status, data = self.imap.fetch(uid, "(RFC822)")
         if status != "OK" or not data:
-            return b""
+            raise TransportError(f"failed to fetch uid={uid.decode(errors='ignore')}")
         for part in data:
             if isinstance(part, tuple) and len(part) >= 2 and isinstance(part[1], bytes):
                 return part[1]
-        return b""
+        raise TransportError(f"missing RFC822 payload for uid={uid.decode(errors='ignore')}")
 
     def _extract_sender(self, raw: bytes) -> str:
         message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -101,6 +120,12 @@ class EmailAdapter:
             return match.group(1)
         return None
 
+    def _message_id(self, message: EmailMessage, uid: bytes) -> str:
+        header_value = str(message.get("Message-ID", "")).strip()
+        if header_value:
+            return header_value
+        return uid.decode(errors="ignore")
+
     def _extract_plaintext(self, message: EmailMessage) -> str:
         if message.is_multipart():
             for part in message.walk():
@@ -108,3 +133,14 @@ class EmailAdapter:
                     return part.get_content()
             return ""
         return message.get_content()
+
+    def _should_reject_parse_error(self, raw: bytes) -> bool:
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+        sender = parseaddr(message.get("From", ""))[1]
+        if sender not in self.config.allowed_senders:
+            return False
+        subject = message.get("Subject", "")
+        plaintext = self._extract_plaintext(message)
+        if self.config.subject_prefix in subject:
+            return True
+        return "[codex-command]" in plaintext.lower()

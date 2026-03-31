@@ -12,9 +12,13 @@ def test_parser_accepts_supported_subcommands():
         assert namespace.command == command
 
 
-def test_main_handles_supported_subcommands():
-    for command in SUPPORTED_COMMANDS:
-        assert main([command]) == 0
+def test_main_handles_supported_subcommands(monkeypatch):
+    monkeypatch.setattr("mail_controller.cli.poll_once_command", lambda: 0)
+    monkeypatch.setattr("mail_controller.cli.serve_command", lambda interval_seconds: 0)
+    monkeypatch.setattr("mail_controller.cli.run_recover", lambda: 0)
+    assert main(["poll-once"]) == 0
+    assert main(["serve", "--interval-seconds", "1"]) == 0
+    assert main(["recover"]) == 0
 
 
 def test_console_script_entry_point_registered():

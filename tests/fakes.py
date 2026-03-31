@@ -46,6 +46,8 @@ class FakeRunner:
         self.resume_calls = 0
         self.interrupt_calls = 0
         self.kill_orphan_calls = 0
+        self.poll_calls = 0
+        self._polled_execution_ids: set[str] = set()
 
     def start(self, *, execution: object, session: object, prompt: str, schema_path: Path, output_path: Path) -> FakeStartResult:
         del execution, session, prompt, schema_path, output_path
@@ -102,6 +104,14 @@ class FakeRunner:
         assert getattr(execution, "process_group_id", None) is not None
         self.kill_orphan_calls += 1
         return self.kill_succeeds
+
+    def poll(self, execution: object):
+        execution_id = str(getattr(execution, "execution_id"))
+        self.poll_calls += 1
+        if execution_id in self._polled_execution_ids:
+            return None
+        self._polled_execution_ids.add(execution_id)
+        return {"exit_reason": "completed", "state": "ended"}
 
 
 class FakeBootstrap:

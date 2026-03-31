@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict, is_dataclass
 import json
 from pathlib import Path
 from typing import Any
@@ -97,3 +98,22 @@ def final_or_fallback(execution: object, outcome: object, last_message_path: Pat
             cwd=str(getattr(execution, "cwd", "")),
             last_known_action=_read_checkpoint_last_known_action(last_message_path),
         )
+
+
+def render_ack(result: dict[str, Any]) -> str:
+    return json.dumps(result, sort_keys=True)
+
+
+def render_reply(report: dict[str, Any] | FinalReport) -> str:
+    payload: dict[str, Any]
+    if isinstance(report, dict):
+        payload = report
+    elif is_dataclass(report):
+        payload = asdict(report)
+    else:
+        payload = {"summary": str(report)}
+    return json.dumps(payload, sort_keys=True, indent=2)
+
+
+def render_reject(exc: Exception) -> str:
+    return f"rejected: {exc}"

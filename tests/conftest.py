@@ -2,10 +2,16 @@ from __future__ import annotations
 
 from email.message import EmailMessage
 from pathlib import Path
+from types import SimpleNamespace
+import textwrap
 
 import pytest
 
 from mail_controller.config import Config
+from mail_controller.controller import Controller
+from mail_controller.parser import parse_email_command
+from mail_controller.service import MailControllerService
+from mail_controller.store import Store
 
 
 def build_test_config(tmp_path: Path) -> Config:
@@ -53,13 +59,15 @@ class FakeImapClient:
                 body=Path(fixture_path).read_text(),
                 sender="ops@example.com",
                 subject="[codex] status",
+                message_id=f"<msg-{uid}@example.com>",
             )
             uid += 1
         for fixture_path in invalid_messages:
             payloads[str(uid).encode()] = _build_rfc822(
                 body=Path(fixture_path).read_text(),
                 sender="ops@example.com",
-                subject="status",
+                subject="[codex] status",
+                message_id=f"<msg-{uid}@example.com>",
             )
             uid += 1
         return cls(payloads)
@@ -90,11 +98,13 @@ class FakeSmtpClient:
         self.sent_messages.append(message)
 
 
-def _build_rfc822(*, body: str, sender: str, subject: str) -> bytes:
+def _build_rfc822(*, body: str, sender: str, subject: str, message_id: str | None = None) -> bytes:
     message = EmailMessage()
     message["From"] = sender
     message["To"] = "controller@example.com"
     message["Subject"] = subject
+    if message_id:
+        message["Message-ID"] = message_id
     message.set_content(body)
     return message.as_bytes()
 
@@ -115,3 +125,165 @@ def fake_smtp() -> FakeSmtpClient:
 @pytest.fixture
 def config(tmp_path: Path) -> Config:
     return build_test_config(tmp_path)
+
+
+class _HarnessEmailAdapter:
+    def __init__(self, *, config: Config, smtp: FakeSmtpClient) -> None:
+        self.config = config
+        self.smtp = smtp
+        self._messages: list[SimpleNamespace] = []
+
+    def enqueue(self, *, body: str, sender: str, subject: str) -> None:
+        normalized_body = textwrap.dedent(body).strip()
+        parsed = parse_email_command(
+            raw_text=normalized_body,
+            sender=sender,
+            subject=subject,
+            allowlisted_senders=set(self.config.allowed_senders),
+            subject_prefix=self.config.subject_prefix,
+            shared_secret=self.config.shared_secret,
+        )
+        self._messages.append(
+            SimpleNamespace(
+                envelope={
+                    "source_type": "mail",
+                    "sender": sender,
+                    "request_id": parsed.request_id,
+                    "message_id": f"msg-{parsed.request_id}",
+                },
+                parsed_command=parsed.to_dict(),
+            )
+        )
+
+    def poll_once(self) -> list[SimpleNamespace]:
+        messages = list(self._messages)
+        self._messages.clear()
+        return messages
+
+    def send_reply(self, *, to_address: str, subject: str, body: str, request_id: str | None = None) -> None:
+        message = EmailMessage()
+        message["From"] = self.config.smtp_from
+        message["To"] = to_address
+        message["Subject"] = subject
+        if request_id:
+            message.set_content(f"request-id: {request_id}\n\n{body}")
+        else:
+            message.set_content(body)
+        self.smtp.send_message(message)
+
+
+class _HarnessController:
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+        self.force_error: Exception | None = None
+
+    def handle_inbound(self, envelope, parsed_command):
+        if self.force_error is not None:
+            raise self.force_error
+        return self._controller.handle_inbound(envelope, parsed_command)
+
+    def finalize_execution(self, execution, outcome):
+        return self._controller.finalize_execution(execution, outcome)
+
+
+class _HarnessRunner:
+    def __init__(self) -> None:
+        self._polled_execution_ids: set[str] = set()
+
+    def start(self, *, execution: object, session: object, prompt: str, schema_path: Path, output_path: Path):
+        del execution, session, prompt, schema_path, output_path
+        return SimpleNamespace(
+            started=True,
+            codex_thread_id="thread-fake",
+            pid=111,
+            process_group_id=222,
+        )
+
+    def resume(self, *, execution: object, session: object, prompt: str, output_path: Path):
+        del execution, session, prompt, output_path
+        return SimpleNamespace(
+            started=True,
+            codex_thread_id="thread-fake",
+            pid=111,
+            process_group_id=222,
+        )
+
+    def poll(self, execution: object):
+        execution_id = str(getattr(execution, "execution_id"))
+        if execution_id in self._polled_execution_ids:
+            return None
+        self._polled_execution_ids.add(execution_id)
+        return {"exit_reason": "completed", "state": "ended"}
+
+    def process_is_alive(self, execution: object) -> bool:
+        del execution
+        return False
+
+    def kill_orphan(self, execution: object) -> bool:
+        del execution
+        return True
+
+
+class _HarnessBootstrap:
+    def verify_skill_installed(self, skill_dir: Path, skill_name: str) -> Path:
+        del skill_dir, skill_name
+        return Path("/tmp/mail-controller-execution/SKILL.md")
+
+    def schema_path(self) -> Path:
+        return Path("/tmp/final_report.schema.json")
+
+    def build_bootstrap_prompt(
+        self,
+        *,
+        skill_name: str,
+        execution_context_path: Path,
+        task_context_path: Path,
+        checkpoint_path: Path,
+    ) -> str:
+        del execution_context_path, task_context_path, checkpoint_path
+        return f"use-skill:{skill_name}"
+
+
+class ServiceHarness:
+    def __init__(self, service: MailControllerService, email_adapter: _HarnessEmailAdapter, smtp: FakeSmtpClient, controller: _HarnessController) -> None:
+        self.service = service
+        self.email_adapter = email_adapter
+        self.smtp = smtp
+        self.controller = controller
+
+    def process_mail(self, body: str, *, sender: str, subject: str) -> None:
+        self.email_adapter.enqueue(body=body, sender=sender, subject=subject)
+        self.service.poll_once()
+
+    def drain_running_executions(self) -> None:
+        self.service.drain_running_executions()
+
+
+@pytest.fixture
+def service_harness(tmp_path: Path) -> ServiceHarness:
+    cfg = build_test_config(tmp_path)
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+    runner = _HarnessRunner()
+    real_controller = Controller(
+        store=store,
+        runner=runner,
+        config=cfg,
+        bootstrap=_HarnessBootstrap(),
+    )
+    wrapped_controller = _HarnessController(real_controller)
+    smtp = FakeSmtpClient()
+    email_adapter = _HarnessEmailAdapter(config=cfg, smtp=smtp)
+    service = MailControllerService(
+        config=cfg,
+        email_adapter=email_adapter,
+        controller=wrapped_controller,
+        store=store,
+        runner=runner,
+    )
+    return ServiceHarness(
+        service=service,
+        email_adapter=email_adapter,
+        smtp=smtp,
+        controller=wrapped_controller,
+    )
