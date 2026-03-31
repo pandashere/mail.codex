@@ -142,3 +142,53 @@ def test_reject_multiline_non_prompt_field():
             subject_prefix="[codex]",
             shared_secret="s3cr3t",
         )
+
+
+def test_parse_command_after_known_preamble_lines():
+    payload = (
+        "-- \n"
+        "Forwarded message:\n"
+        "On Tue, Ops <ops@example.com> wrote:\n"
+        "[codex-command]\n"
+        "request-id: req-107\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert parsed.request_id == "req-107"
+
+
+def test_parsed_command_to_dict_returns_primitives():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-108\n"
+        "cmd: status verbose\n"
+        "task: mail-controller\n"
+        "cwd: /tmp/mail-controller\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check status\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    as_dict = parsed.to_dict()
+    assert as_dict["command"] == "status"
+    assert as_dict["command_args"] == ["verbose"]
+    assert as_dict["task_name"] == "mail-controller"
+    assert as_dict["cwd"] == "/tmp/mail-controller"
+    assert as_dict["prompt"] == "check status"

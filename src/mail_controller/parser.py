@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Iterable
 
 ENVELOPE_START = "[codex-command]"
 ENVELOPE_END = "[/codex-command]"
@@ -21,6 +22,17 @@ class ParsedCommand:
     cwd: str | None
     session_id: str | None
     prompt: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "command": self.command,
+            "command_args": list(self.command_args),
+            "task_name": self.task_name,
+            "cwd": self.cwd,
+            "session_id": self.session_id,
+            "prompt": self.prompt,
+        }
 
 
 def parse_email_command(
@@ -59,6 +71,8 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
     first_block_start = None
     for index, line in enumerate(lines):
         if not line.strip():
+            continue
+        if _is_preamble_line(line):
             continue
         if _is_quoted_line(line):
             continue
@@ -205,3 +219,14 @@ def _optional_field(fields: dict[str, str], name: str) -> str | None:
 def _is_quoted_line(line: str) -> bool:
     stripped = line.lstrip()
     return stripped.startswith(">") or stripped.startswith("|")
+
+
+def _is_preamble_line(line: str) -> bool:
+    stripped = line.strip()
+    if stripped == "--" or stripped == "-- ":
+        return True
+    if stripped.lower() == "forwarded message:":
+        return True
+    if re.match(r"^on .+ wrote:$", stripped.lower()):
+        return True
+    return False
