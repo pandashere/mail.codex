@@ -145,7 +145,7 @@ def test_reject_multiline_non_prompt_field():
         )
 
 
-def test_parse_command_after_known_preamble_lines():
+def test_reject_command_after_known_wrapper_lines():
     payload = (
         "-- \n"
         "Forwarded message:\n"
@@ -156,15 +156,15 @@ def test_parse_command_after_known_preamble_lines():
         "token: s3cr3t\n"
         "[/codex-command]\n"
     )
-    parsed = parse_email_command(
-        payload,
-        sender="ops@example.com",
-        subject="status [codex]",
-        allowlisted_senders={"ops@example.com"},
-        subject_prefix="[codex]",
-        shared_secret="s3cr3t",
-    )
-    assert parsed.request_id == "req-107"
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
 
 
 def test_prompt_suffix_field_lines_rejected():
@@ -176,6 +176,28 @@ def test_prompt_suffix_field_lines_rejected():
         "prompt:\n"
         "line\n"
         "session: sess-1\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+def test_prompt_suffix_before_quoted_tail_lines_rejected():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-110\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check state\n"
+        "session: sess-2\n"
+        "> quoted footnote\n"
         "[/codex-command]\n"
     )
     with pytest.raises(ParseError):

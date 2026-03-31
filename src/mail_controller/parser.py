@@ -77,6 +77,9 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
     for index, line in enumerate(lines):
         if not line.strip():
             continue
+        if _is_wrapper_line(line):
+            first_block_start = index
+            break
         if _is_preamble_line(line):
             continue
         if _is_quoted_line(line):
@@ -239,7 +242,8 @@ def _reject_prompt_suffix(prompt: str) -> None:
             continue
         clean = line.lstrip()
         if clean.startswith(">") or clean.startswith("|"):
-            return
+            index -= 1
+            continue
         colon_index = clean.find(":")
         if colon_index != -1:
             key = clean[:colon_index].strip().lower()
@@ -250,10 +254,14 @@ def _reject_prompt_suffix(prompt: str) -> None:
 
 def _is_preamble_line(line: str) -> bool:
     stripped = line.strip()
-    if stripped == "--" or stripped == "-- ":
+    return stripped == "--" or stripped == "-- "
+
+
+def _is_wrapper_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    lower = stripped.lower()
+    if lower == "forwarded message:":
         return True
-    if stripped.lower() == "forwarded message:":
-        return True
-    if re.match(r"^on .+ wrote:$", stripped.lower()):
-        return True
-    return False
+    return bool(re.match(r"^on .+ wrote:$", lower))
