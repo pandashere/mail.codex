@@ -9,6 +9,7 @@ ENVELOPE_END = "[/codex-command]"
 _ALLOWED_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token", "prompt"}
 _PROMPT_SUFFIX_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token"}
 _SIGNATURE_LINE_RE = re.compile(r"^sent (from|with) my .+", re.I)
+_FOOTER_LINE_RE = re.compile(r"^get outlook for .+", re.I)
 
 
 class ParseError(Exception):
@@ -57,8 +58,9 @@ def parse_email_command(
     first_block = extract_first_nonempty_plaintext_block(raw_text)
     if not first_block:
         raise ParseError("missing command envelope")
-    first_block = first_block.strip()
-    if not first_block.startswith(ENVELOPE_START):
+    first_block = first_block.rstrip()
+    first_line = first_block.split("\n", 1)[0]
+    if _has_leading_whitespace(first_line) or first_line.rstrip() != ENVELOPE_START:
         raise ParseError("missing command envelope")
 
     fields = parse_key_value_block(first_block)
@@ -110,7 +112,8 @@ def parse_key_value_block(block: str) -> dict[str, str]:
     lines = block.split("\n")
     if not lines:
         raise ParseError("empty command envelope")
-    if lines[0].strip() != ENVELOPE_START:
+    first_line = lines[0]
+    if _has_leading_whitespace(first_line) or first_line.rstrip() != ENVELOPE_START:
         raise ParseError("invalid command envelope start")
 
     fields: dict[str, str] = {}
@@ -130,6 +133,8 @@ def parse_key_value_block(block: str) -> dict[str, str]:
                 continue
             raise ParseError("non-prompt fields must be single-line")
         if stripped == ENVELOPE_END:
+            if _has_leading_whitespace(line):
+                raise ParseError("command envelope end must start at column 0")
             found_end = True
             break
 
@@ -137,7 +142,10 @@ def parse_key_value_block(block: str) -> dict[str, str]:
             current_value_lines.append(line)
             continue
 
-        candidate_line = line.lstrip()
+        if _has_leading_whitespace(line):
+            raise ParseError("non-prompt fields must start at column 0")
+
+        candidate_line = line
         colon_index = candidate_line.find(":")
         if colon_index != -1:
             key_part = candidate_line[:colon_index]
@@ -233,11 +241,17 @@ def _is_quoted_line(line: str) -> bool:
     return stripped.startswith(">") or stripped.startswith("|")
 
 
+def _has_leading_whitespace(line: str) -> bool:
+    return len(line) != len(line.lstrip())
+
+
 def _is_signature_line(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
         return False
     if stripped == "--":
+        return True
+    if _FOOTER_LINE_RE.match(stripped):
         return True
     return bool(_SIGNATURE_LINE_RE.match(stripped))
 

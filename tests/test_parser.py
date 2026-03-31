@@ -305,3 +305,86 @@ def test_parsed_command_to_dict_returns_primitives():
         "prompt": "check status",
     }
     assert "session" not in as_dict
+
+
+def test_prompt_suffix_allows_outlook_footer_only_tail():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-113\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check before footer\n"
+        "Get Outlook for iOS\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert parsed.prompt.endswith("Get Outlook for iOS")
+
+
+def test_prompt_suffix_rejects_suffix_before_outlook_footer():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-114\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "check before footer\n"
+        "session: hidden-session\n"
+        "Get Outlook for iOS\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
+def test_reject_indented_command_block_start():
+    payload = (
+        "   [codex-command]\n"
+        "request-id: req-115\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
+def test_reject_indented_non_prompt_field():
+    payload = (
+        "[codex-command]\n"
+        " request-id: req-116\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
