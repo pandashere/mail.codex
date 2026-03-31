@@ -167,6 +167,48 @@ def test_reject_command_after_known_wrapper_lines():
         )
 
 
+def test_reject_pipe_prefixed_text_before_envelope():
+    payload = (
+        "| summary of previous command\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-500\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
+def test_reject_sent_from_staging_before_envelope():
+    payload = (
+        "Sent from staging controller\n"
+        "\n"
+        "[codex-command]\n"
+        "request-id: req-501\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "[/codex-command]\n"
+    )
+    with pytest.raises(ParseError):
+        parse_email_command(
+            payload,
+            sender="ops@example.com",
+            subject="status [codex]",
+            allowlisted_senders={"ops@example.com"},
+            subject_prefix="[codex]",
+            shared_secret="s3cr3t",
+        )
+
+
 @pytest.mark.parametrize(
     "footer",
     [
@@ -259,6 +301,29 @@ def test_prompt_suffix_allows_indented_field_line():
         shared_secret="s3cr3t",
     )
     assert parsed.prompt.endswith("    session: keep-this-as-text")
+
+
+def test_prompt_accepts_indented_envelope_end_in_prompt():
+    payload = (
+        "[codex-command]\n"
+        "request-id: req-prompt-indent\n"
+        "cmd: status\n"
+        "token: s3cr3t\n"
+        "prompt:\n"
+        "do something important\n"
+        "    [/codex-command]\n"
+        "notes after indent\n"
+        "[/codex-command]\n"
+    )
+    parsed = parse_email_command(
+        payload,
+        sender="ops@example.com",
+        subject="status [codex]",
+        allowlisted_senders={"ops@example.com"},
+        subject_prefix="[codex]",
+        shared_secret="s3cr3t",
+    )
+    assert "    [/codex-command]" in parsed.prompt
 
 def test_prompt_suffix_before_quoted_tail_lines_rejected():
     payload = (

@@ -8,7 +8,10 @@ ENVELOPE_START = "[codex-command]"
 ENVELOPE_END = "[/codex-command]"
 _ALLOWED_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token", "prompt"}
 _PROMPT_SUFFIX_FIELDS = {"request-id", "cmd", "task", "cwd", "session", "token"}
-_SIGNATURE_LINE_RE = re.compile(r"^sent (from|with)(?: my)? .+", re.I)
+_SIGNATURE_LINE_RE = re.compile(
+    r"^(?:sent from my .+|sent with proton mail(?: .+)?)$",
+    re.I,
+)
 _FOOTER_LINE_RE = re.compile(r"^get outlook for .+", re.I)
 
 
@@ -78,7 +81,8 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
 
     first_block_start = None
     for index, line in enumerate(lines):
-        if not line.strip():
+        stripped = line.strip()
+        if not stripped:
             continue
         if _is_signature_line(line):
             continue
@@ -98,7 +102,7 @@ def extract_first_nonempty_plaintext_block(raw_text: str) -> str:
     block_lines: list[str] = []
     for line in lines[first_block_start:]:
         block_lines.append(line)
-        if line.strip() == ENVELOPE_END:
+        if line.strip() == ENVELOPE_END and not _has_leading_whitespace(line):
             break
 
     return "\n".join(block_lines)
@@ -136,6 +140,9 @@ def parse_key_value_block(block: str) -> dict[str, str]:
             raise ParseError("non-prompt fields must be single-line")
         if stripped == ENVELOPE_END:
             if _has_leading_whitespace(line):
+                if current_key == "prompt":
+                    current_value_lines.append(line)
+                    continue
                 raise ParseError("command envelope end must start at column 0")
             found_end = True
             break
@@ -240,7 +247,7 @@ def _optional_field(fields: dict[str, str], name: str) -> str | None:
 
 def _is_quoted_line(line: str) -> bool:
     stripped = line.lstrip()
-    return stripped.startswith(">") or stripped.startswith("|")
+    return stripped.startswith(">")
 
 
 def _has_leading_whitespace(line: str) -> bool:
