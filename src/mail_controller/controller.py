@@ -397,6 +397,7 @@ class Controller:
             return self._recover_and_clear(execution, reason="process_missing")
         if self.runner.kill_orphan(execution):
             return self._recover_and_clear(execution, reason="process_killed")
+        self.store.set_lock_state(active_execution_id=execution.execution_id, lock_state="lost")
         raise RuntimeError("recovery_required")
 
     def _recover_and_clear(self, execution: _ExecutionRef, *, reason: str) -> dict[str, Any]:
@@ -418,6 +419,8 @@ class Controller:
             return
         execution = self._active_execution_ref()
         if execution is None:
+            self.store.set_lock_state(active_execution_id=None, lock_state="lost")
+            raise RuntimeError("recovery_required")
             return
         if self.runner.process_is_alive(execution):
             return

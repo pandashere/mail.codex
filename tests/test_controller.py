@@ -401,9 +401,23 @@ def test_running_lock_with_missing_execution_fails_closed(tmp_path):
         conn.execute("DELETE FROM executions WHERE execution_id = ?", (execution_id,))
     controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
 
-    with pytest.raises(ControllerBusyError):
+    with pytest.raises(RuntimeError, match="recovery_required"):
         controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
-    assert store.get_runtime_lock().lock_state == "running"
+    assert store.get_runtime_lock().lock_state == "lost"
+
+
+def test_recover_failure_moves_system_into_lost_lock_safe_mode(tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id="req-recover-live", lock_state="running")
+    runner = FakeRunner(process_is_alive=True, kill_succeeds=False)
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+
+    with pytest.raises(RuntimeError, match="recovery_required"):
+        controller.handle({"cmd": "recover"})
+    assert store.get_runtime_lock().lock_state == "lost"
+
+    with pytest.raises(RuntimeError, match="recovery_required"):
+        controller.handle({"cmd": "force-run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
 
 
 def test_inbound_runtime_failure_is_recorded_as_rejected_for_replay(tmp_path):
