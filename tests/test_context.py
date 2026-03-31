@@ -128,3 +128,36 @@ def test_write_execution_context_writes_custom_task_context(tmp_path: Path):
         paths.task_context_path.read_text()
         == "# Task Context\n\nUse the attached mail thread.\n"
     )
+
+
+def test_write_execution_context_does_not_clobber_existing_task_context_when_omitted(
+    tmp_path: Path,
+):
+    paths = write_execution_context(
+        tmp_path,
+        {
+            "command": "run",
+            "task": "mail-controller",
+            "session": "session-a",
+            "cwd": "/tmp/mail-controller",
+            "mode": "controller-driven",
+            "risk_flags": ["remote"],
+            "report_schema_path": "/tmp/schema.json",
+        },
+        task_context_text="# Task Context\n\nOriginal context.\n",
+    )
+
+    write_execution_context(
+        tmp_path,
+        {
+            "command": "resume",
+            "task": "mail-controller",
+            "session": "session-a",
+            "cwd": "/tmp/mail-controller",
+            "mode": "controller-driven",
+            "risk_flags": ["remote"],
+            "report_schema_path": "/tmp/schema.json",
+        },
+    )
+
+    assert paths.task_context_path.read_text() == "# Task Context\n\nOriginal context.\n"

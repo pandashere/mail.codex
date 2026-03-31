@@ -63,11 +63,14 @@ def _validate_execution_context(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+DEFAULT_TASK_CONTEXT_STUB = "# Task Context\n"
+
+
 def write_execution_context(
     base_dir: Path,
     payload: Mapping[str, Any],
     *,
-    task_context_text: str = "# Task Context\n",
+    task_context_text: str | None = None,
 ) -> ExecutionContextPaths:
     base_dir.mkdir(parents=True, exist_ok=True)
 
@@ -78,7 +81,14 @@ def write_execution_context(
     validated_payload = _validate_execution_context(payload)
 
     execution_context_path.write_text(json.dumps(validated_payload, indent=2, sort_keys=True))
-    task_context_path.write_text(task_context_text)
+    if task_context_text is None:
+        task_context_text = DEFAULT_TASK_CONTEXT_STUB
+        should_write_task_context = not task_context_path.exists()
+    else:
+        should_write_task_context = True
+
+    if should_write_task_context:
+        task_context_path.write_text(task_context_text)
     checkpoint_path.write_text("# Checkpoint\n")
 
     return ExecutionContextPaths(

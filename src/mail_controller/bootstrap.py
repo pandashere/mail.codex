@@ -13,6 +13,7 @@ def verify_skill_installed(skill_dir: Path, skill_name: str) -> Path:
         "final JSON report",
         "execution_context.json",
         "task_context.md",
+        "bootstrap_skill_loaded",
     ]
     if any(marker not in content for marker in required_markers):
         raise RuntimeError(f"invalid skill contract: {skill_name}")
@@ -30,4 +31,3 @@ def build_bootstrap_prompt(
         f"Read {execution_context_path}, {task_context_path}, and {checkpoint_path} before acting. "
         "Acknowledge bootstrap_skill_loaded=true in the final JSON report."
     )
-

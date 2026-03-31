@@ -22,3 +22,39 @@ def test_verify_skill_contract_rejects_empty_skill(tmp_path: Path):
     with pytest.raises(RuntimeError):
         verify_skill_installed(tmp_path, "mail-controller-execution")
 
+
+def test_verify_skill_contract_requires_bootstrap_ack(tmp_path: Path):
+    skill_dir = tmp_path / "mail-controller-execution"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "\n".join(
+            [
+                "checkpoint",
+                "final JSON report referencing execution_context.json and task_context.md",
+                "execution_context.json",
+                "task_context.md",
+            ]
+        )
+    )
+
+    with pytest.raises(RuntimeError):
+        verify_skill_installed(tmp_path, "mail-controller-execution")
+
+
+def test_verify_skill_contract_accepts_valid_skill(tmp_path: Path):
+    skill_dir = tmp_path / "mail-controller-execution"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "\n".join(
+            [
+                "checkpoint",
+                "final JSON report referencing execution_context.json and task_context.md",
+                "execution_context.json",
+                "task_context.md",
+                "bootstrap_skill_loaded=true",
+            ]
+        )
+    )
+
+    skill_path = verify_skill_installed(tmp_path, "mail-controller-execution")
+    assert skill_path == skill_dir / "SKILL.md"
