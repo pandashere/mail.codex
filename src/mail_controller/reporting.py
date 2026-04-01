@@ -52,8 +52,9 @@ def build_fallback_report(
             "current_session": current_session,
             "cwd": cwd,
             "last_known_action": last_known_action,
-            "artifacts_or_changes": [],
-            "next_recommended_action": [],
+            "completed_work": [],
+            "modified_files": [],
+            "pending_work": [],
             "needs_attention": True,
         }
     )
@@ -71,8 +72,9 @@ def build_recovery_report(execution: object, *, reason: str) -> FinalReport:
             "current_session": str(getattr(execution, "session_id", "")),
             "cwd": str(getattr(execution, "cwd", "")),
             "last_known_action": reason,
-            "artifacts_or_changes": [],
-            "next_recommended_action": [],
+            "completed_work": ["Recovered controller state for a stuck execution."],
+            "modified_files": [],
+            "pending_work": [],
             "needs_attention": True,
         }
     )

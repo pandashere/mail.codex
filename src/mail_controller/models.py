@@ -12,8 +12,9 @@ FINAL_REPORT_REQUIRED_FIELDS = (
     "current_session",
     "cwd",
     "last_known_action",
-    "artifacts_or_changes",
-    "next_recommended_action",
+    "completed_work",
+    "modified_files",
+    "pending_work",
     "needs_attention",
 )
 FINAL_REPORT_ENUMS = {
@@ -28,8 +29,9 @@ FINAL_REPORT_ENUMS = {
     "report_source": ("codex_final", "controller_fallback"),
 }
 FINAL_REPORT_ARRAY_FIELDS = (
-    "artifacts_or_changes",
-    "next_recommended_action",
+    "completed_work",
+    "modified_files",
+    "pending_work",
 )
 FINAL_REPORT_BOOLEAN_FIELDS = (
     "bootstrap_skill_loaded",
@@ -84,8 +86,9 @@ class FinalReport:
     current_session: str
     cwd: str
     last_known_action: str
-    artifacts_or_changes: list[str]
-    next_recommended_action: list[str]
+    completed_work: list[str]
+    modified_files: list[str]
+    pending_work: list[str]
     needs_attention: bool
 
     @classmethod
@@ -117,9 +120,8 @@ class FinalReport:
             current_session=_require_string(payload, "current_session"),
             cwd=_require_string(payload, "cwd"),
             last_known_action=_require_string(payload, "last_known_action"),
-            artifacts_or_changes=_require_string_list(payload, "artifacts_or_changes"),
-            next_recommended_action=_require_string_list(
-                payload, "next_recommended_action"
-            ),
+            completed_work=_require_string_list(payload, "completed_work"),
+            modified_files=_require_string_list(payload, "modified_files"),
+            pending_work=_require_string_list(payload, "pending_work"),
             needs_attention=_require_boolean(payload, "needs_attention"),
         )

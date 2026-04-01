@@ -50,11 +50,12 @@ class MailControllerService:
             command_name = self._resolved_command_name(envelope, parsed_command)
             if "final_report" in result:
                 execution_id = result.get("execution_id")
+                subject = self._report_subject_for_command_name(command_name)
                 if execution_id is not None:
                     try:
                         self.email_adapter.send_reply(
                             to_address=str(envelope["sender"]),
-                            subject=f"{self.config.subject_prefix} report {command_name}",
+                            subject=subject,
                             body=self.reporting.render_reply(result["final_report"]),
                             request_id=str(envelope["request_id"]),
                         )
@@ -65,7 +66,7 @@ class MailControllerService:
                 else:
                     self.email_adapter.send_reply(
                         to_address=str(envelope["sender"]),
-                        subject=f"{self.config.subject_prefix} report {command_name}",
+                        subject=subject,
                         body=self.reporting.render_reply(result["final_report"]),
                         request_id=str(envelope["request_id"]),
                     )
@@ -144,6 +145,14 @@ class MailControllerService:
                 return self._command_name(canonical)
         return self._command_name(parsed_command)
 
+    def _report_subject_for_command_name(self, command_name: str) -> str:
+        normalized = command_name
+        if command_name == "force-run":
+            normalized = "run"
+        elif command_name == "force-resume":
+            normalized = "resume"
+        return f"{self.config.subject_prefix} report {normalized}"
+
     @staticmethod
     def _is_reject_result(result: dict[str, Any]) -> bool:
         status = str(result.get("status", "")).strip()
@@ -162,7 +171,7 @@ class MailControllerService:
         command_name = str(parsed_command.get("cmd", "run"))
         to_address = refreshed.report_delivery_to or str(command.source_sender)
         request_id = refreshed.report_delivery_request_id or str(command.request_id)
-        subject = refreshed.report_delivery_subject or f"{self.config.subject_prefix} report {command_name}"
+        subject = refreshed.report_delivery_subject or self._report_subject_for_command_name(command_name)
         try:
             self.email_adapter.send_reply(
                 to_address=to_address,

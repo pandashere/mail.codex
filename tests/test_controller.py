@@ -647,7 +647,7 @@ def test_finalize_execution_attaches_report_and_releases_active_lock(tmp_path):
     report_path.write_text(
         '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
         '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
-        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        '"last_known_action":"done","completed_work":["done"],"modified_files":[],"pending_work":[],"needs_attention":false}'
         % result["session_id"]
     )
 
@@ -688,7 +688,7 @@ def test_finalize_execution_is_idempotent_and_marks_command_finished_once(tmp_pa
     report_path.write_text(
         '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
         '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
-        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        '"last_known_action":"done","completed_work":["done"],"modified_files":[],"pending_work":[],"needs_attention":false}'
         % result["session_id"]
     )
 
@@ -1223,7 +1223,7 @@ def test_new_execution_does_not_reuse_prior_last_message_report(tmp_path):
     first_report_path.write_text(
         '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
         '"summary":"ok","current_task":"task-a","current_session":"%s","cwd":"/tmp/task-a",'
-        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        '"last_known_action":"done","completed_work":["done"],"modified_files":[],"pending_work":[],"needs_attention":false}'
         % first["session_id"]
     )
     controller.finalize_execution(first_execution, {"exit_reason": "completed"})

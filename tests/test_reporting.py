@@ -28,7 +28,8 @@ def test_parse_final_report_accepts_valid_json(tmp_path: Path) -> None:
     report_path.write_text(
         '{"execution_status":"completed","report_source":"codex_final","bootstrap_skill_loaded":true,'
         '"summary":"ok","current_task":"task-a","current_session":"session-a","cwd":"/tmp",'
-        '"last_known_action":"done","artifacts_or_changes":[],"next_recommended_action":[],"needs_attention":false}'
+        '"last_known_action":"done","completed_work":["checked status"],'
+        '"modified_files":[],"pending_work":[],"needs_attention":false}'
     )
 
     report = parse_final_report(report_path)

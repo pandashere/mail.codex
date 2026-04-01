@@ -29,3 +29,6 @@ Requirements:
 - Do not add extra fields. The validator rejects any unexpected keys.
 - Treat `bootstrap_skill_loaded=true` as a required bootstrap marker.
 - Include `"bootstrap_skill_loaded": true` in the final JSON report.
+- Populate `completed_work` with the concrete work that was finished in this execution.
+- Populate `modified_files` with file paths that were changed; use `[]` if nothing was modified.
+- Populate `pending_work` with remaining TODOs or follow-up tasks; use `[]` if nothing is pending.

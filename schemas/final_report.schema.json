@@ -28,13 +28,19 @@
     "last_known_action": {
       "type": "string"
     },
-    "artifacts_or_changes": {
+    "completed_work": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "next_recommended_action": {
+    "modified_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pending_work": {
       "type": "array",
       "items": {
         "type": "string"
@@ -53,8 +59,9 @@
     "current_session",
     "cwd",
     "last_known_action",
-    "artifacts_or_changes",
-    "next_recommended_action",
+    "completed_work",
+    "modified_files",
+    "pending_work",
     "needs_attention"
   ],
   "additionalProperties": false

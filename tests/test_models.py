@@ -26,8 +26,9 @@ def _payload() -> dict:
         "current_session": "abc123",
         "cwd": "/tmp/project",
         "last_known_action": "implemented files",
-        "artifacts_or_changes": ["file1", "file2"],
-        "next_recommended_action": ["run tests"],
+        "completed_work": ["implemented feature", "wrote tests"],
+        "modified_files": ["file1", "file2"],
+        "pending_work": ["run tests"],
         "needs_attention": False,
     }
 
@@ -62,12 +63,14 @@ def test_final_report_from_dict_creates_dataclass() -> None:
         current_session="abc123",
         cwd="/tmp/project",
         last_known_action="implemented files",
-        artifacts_or_changes=["file1", "file2"],
-        next_recommended_action=["run tests"],
+        completed_work=["implemented feature", "wrote tests"],
+        modified_files=["file1", "file2"],
+        pending_work=["run tests"],
         needs_attention=False,
     )
-    assert isinstance(report.artifacts_or_changes, list)
-    assert isinstance(report.next_recommended_action, list)
+    assert isinstance(report.completed_work, list)
+    assert isinstance(report.modified_files, list)
+    assert isinstance(report.pending_work, list)
 
 
 @pytest.mark.parametrize(
@@ -114,10 +117,12 @@ def test_final_report_from_dict_rejects_invalid_enum_values(
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
-        ("artifacts_or_changes", "not-a-list"),
-        ("artifacts_or_changes", ("tuple", "is", "not", "allowed")),
-        ("next_recommended_action", "not-a-list"),
-        ("next_recommended_action", ("tuple", "is", "not", "allowed")),
+        ("completed_work", "not-a-list"),
+        ("completed_work", ("tuple", "is", "not", "allowed")),
+        ("modified_files", "not-a-list"),
+        ("modified_files", ("tuple", "is", "not", "allowed")),
+        ("pending_work", "not-a-list"),
+        ("pending_work", ("tuple", "is", "not", "allowed")),
     ],
 )
 def test_final_report_from_dict_rejects_non_list_array_fields(
@@ -134,8 +139,9 @@ def test_final_report_from_dict_rejects_non_list_array_fields(
 @pytest.mark.parametrize(
     ("field_name", "value"),
     [
-        ("artifacts_or_changes", ["ok", 123]),
-        ("next_recommended_action", ["ok", 123]),
+        ("completed_work", ["ok", 123]),
+        ("modified_files", ["ok", 123]),
+        ("pending_work", ["ok", 123]),
     ],
 )
 def test_final_report_from_dict_rejects_non_string_array_items(
@@ -160,11 +166,13 @@ def test_final_report_from_dict_rejects_additional_properties() -> None:
 def test_final_report_from_dict_copies_array_inputs() -> None:
     payload = _payload()
     report = FinalReport.from_dict(payload)
-    payload["artifacts_or_changes"].append("later-change")
-    payload["next_recommended_action"].append("later-change")
+    payload["completed_work"].append("later-change")
+    payload["modified_files"].append("later-change")
+    payload["pending_work"].append("later-change")
 
-    assert report.artifacts_or_changes == ["file1", "file2"]
-    assert report.next_recommended_action == ["run tests"]
+    assert report.completed_work == ["implemented feature", "wrote tests"]
+    assert report.modified_files == ["file1", "file2"]
+    assert report.pending_work == ["run tests"]
 
 
 def test_final_report_is_mutable_dataclass() -> None:

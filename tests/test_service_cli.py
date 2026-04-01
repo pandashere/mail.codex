@@ -151,8 +151,9 @@ def test_service_uses_canonical_command_name_for_cached_terminal_report(service_
                 "current_session": "session-a",
                 "cwd": "/tmp/task-a",
                 "last_known_action": "cached",
-                "artifacts_or_changes": [],
-                "next_recommended_action": [],
+                "completed_work": [],
+                "modified_files": [],
+                "pending_work": [],
                 "needs_attention": True,
             },
         },
@@ -172,6 +173,89 @@ def test_service_uses_canonical_command_name_for_cached_terminal_report(service_
 
     assert "[codex] report run" in reply
     assert "cached failure" in reply
+
+
+def test_service_force_run_sends_distinct_preempted_and_successor_report_subjects(service_harness):
+    service_harness.service.runner.process_is_alive = lambda execution: True
+    service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-force-base
+        cmd: run
+        task: mail-controller
+        cwd: /tmp/mail-controller
+        token: s3cr3t
+        prompt:
+        start the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] run",
+    )
+    service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-force-run
+        cmd: force-run
+        task: replacement
+        cwd: /tmp/replacement
+        token: s3cr3t
+        prompt:
+        replace the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] force-run",
+    )
+
+    service_harness.drain_running_executions()
+
+    subjects = [message["Subject"] for message in service_harness.smtp.sent_messages]
+    assert "[codex] report force-run" in subjects
+    assert "[codex] report run" in subjects
+
+
+def test_service_force_resume_sends_distinct_preempted_and_successor_report_subjects(service_harness):
+    store = service_harness.store
+    service_harness.service.runner.process_is_alive = lambda execution: True
+    store.create_task("resume-task", "/tmp/resume-task")
+    store.create_session("resume-session", "resume-task", "/tmp/resume-task")
+
+    service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-force-resume-base
+        cmd: run
+        task: mail-controller
+        cwd: /tmp/mail-controller
+        token: s3cr3t
+        prompt:
+        start the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] run",
+    )
+    service_harness.process_mail(
+        f"""
+        [codex-command]
+        request-id: req-force-resume
+        cmd: force-resume
+        session: resume-session
+        token: s3cr3t
+        prompt:
+        continue the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] force-resume",
+    )
+
+    service_harness.drain_running_executions()
+
+    subjects = [message["Subject"] for message in service_harness.smtp.sent_messages]
+    assert "[codex] report force-resume" in subjects
+    assert "[codex] report resume" in subjects
 
 
 def test_overlapping_drainers_do_not_send_duplicate_reports(service_harness):
