@@ -494,6 +494,30 @@ def test_duplicate_inbound_request_returns_terminal_report_after_interrupt(tmp_p
     assert duplicate["final_report"]["execution_status"] == "interrupted"
 
 
+def test_inbound_interrupt_command_finishes_with_terminal_report(tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id="req-inbound-interrupt-target", lock_state="running")
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(interrupt_exit_reason="interrupted"),
+        config=make_config(tmp_path),
+    )
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-inbound-interrupt",
+        "message_id": "msg-inbound-interrupt",
+    }
+
+    result = controller.handle_inbound(envelope, {"cmd": "interrupt"})
+
+    command = store.find_command_by_sender_request("ops@example.com", "req-inbound-interrupt")
+    assert result["final_report"]["execution_status"] == "interrupted"
+    assert command is not None
+    assert command.status == "succeeded"
+    assert command.result_summary == result
+
+
 def test_duplicate_inbound_request_returns_terminal_report_after_stale_reconcile(tmp_path):
     store = make_store(tmp_path)
     store.create_task("task-a", "/tmp/task-a")
@@ -1137,6 +1161,40 @@ def test_force_run_handoff_claim_failure_does_not_start_orphan_successor(tmp_pat
     assert lock.lock_state == "running"
     assert lock.active_execution_id == replacement["execution_id"]
     assert lock.active_execution_id != original_execution_id
+
+
+def test_inbound_force_run_defers_preempted_report_to_force_run_request(tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id="req-force-run-current", lock_state="running")
+    controller = Controller(
+        store=store,
+        runner=FakeRunner(interrupt_exit_reason="interrupted"),
+        config=make_config(tmp_path),
+    )
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-force-run-mail",
+        "message_id": "msg-force-run-mail",
+    }
+
+    result = controller.handle_inbound(
+        envelope,
+        {"cmd": "force-run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "replace"},
+    )
+
+    predecessor = store.get_execution(
+        store._connect()
+        .execute(
+            "SELECT execution_id FROM executions WHERE exit_reason = 'interrupted' ORDER BY rowid ASC LIMIT 1"
+        )
+        .fetchone()[0]
+    )
+    assert result["status"] == "started"
+    assert predecessor.report_delivery_status is None
+    assert predecessor.report_delivery_to == "ops@example.com"
+    assert predecessor.report_delivery_request_id == "req-force-run-mail"
+    assert predecessor.report_delivery_subject == "[codex] report force-run"
 
 
 def test_explicit_followup_task_without_session_does_not_fall_back_to_current_task(tmp_path):

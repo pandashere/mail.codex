@@ -699,11 +699,32 @@ class Store:
                 (execution_id, report_status, self._json(report), now, 1),
             )
             if delivery_status is None:
-                conn.execute(
-                    "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
-                    "WHERE execution_id = ?",
-                    (report_status, self._json(report), now, now, execution_id),
-                )
+                if (
+                    delivery_to is None
+                    and delivery_request_id is None
+                    and delivery_subject is None
+                ):
+                    conn.execute(
+                        "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
+                        "WHERE execution_id = ?",
+                        (report_status, self._json(report), now, now, execution_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, "
+                        "report_delivery_to = ?, report_delivery_request_id = ?, report_delivery_subject = ?, last_event_at = ? "
+                        "WHERE execution_id = ?",
+                        (
+                            report_status,
+                            self._json(report),
+                            now,
+                            delivery_to,
+                            delivery_request_id,
+                            delivery_subject,
+                            now,
+                            execution_id,
+                        ),
+                    )
             else:
                 conn.execute(
                     "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, "

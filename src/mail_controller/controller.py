@@ -617,7 +617,7 @@ class Controller:
         self.store.attach_report(
             execution.execution_id,
             report,
-            delivery_status="inline_pending" if delivery_target else None,
+            delivery_status="inline_pending" if (delivery_target and not for_handoff) else None,
             delivery_to=delivery_target[0] if delivery_target else None,
             delivery_request_id=delivery_target[1] if delivery_target else None,
             delivery_subject=delivery_target[2] if delivery_target else None,
@@ -1198,6 +1198,8 @@ class Controller:
 
     @staticmethod
     def _result_has_live_execution(result: dict[str, Any]) -> bool:
+        if "final_report" in result:
+            return False
         return bool(result.get("execution_id"))
 
     @staticmethod
