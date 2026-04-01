@@ -85,6 +85,18 @@ def test_status_and_listing_commands_do_not_require_idle_lock(tmp_path):
     assert len(controller.handle({"cmd": "list-sessions"})["sessions"]) == 1
 
 
+def test_help_does_not_require_idle_lock_and_returns_usage(tmp_path):
+    store = make_store(tmp_path)
+    seed_active_execution(store, request_id="req-help", lock_state="running")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    result = controller.handle({"cmd": "help"})
+
+    assert result["subject_prefix"] == "[codex]"
+    assert "help" in result["commands"]
+    assert result["command_envelope"]["start"] == "[codex-command]"
+
+
 def test_resume_with_task_uses_latest_session_of_that_task(tmp_path):
     store = make_store(tmp_path)
     store.create_task("task-a", "/tmp/task-a")

@@ -74,6 +74,24 @@ def test_service_marks_processed_command_mail_seen(service_harness):
     assert len(service_harness.smtp.sent_messages) == first_count
 
 
+def test_service_help_command_returns_usage_summary(service_harness):
+    reply = service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-help
+        cmd: help
+        token: s3cr3t
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] help",
+    )
+
+    assert "[codex] accepted" in reply
+    assert '"subject_prefix": "[codex]"' in reply
+    assert '"help"' in reply
+
+
 def test_service_drain_skips_starting_execution_without_process_identity(service_harness):
     store = service_harness.store
     store.create_task("task-a", "/tmp/task-a")

@@ -13,6 +13,7 @@ from mail_controller import context as context_module
 from mail_controller import reporting as reporting_module
 from mail_controller.config import Config, load_config
 from mail_controller.context import ExecutionContextPaths
+from mail_controller.parser import ENVELOPE_END, ENVELOPE_START
 from mail_controller.store import Session, Store
 
 
@@ -20,6 +21,21 @@ TERMINAL_COMMAND_STATUSES = {"succeeded", "failed", "rejected"}
 VISIBLE_LOCK_STATES = {"idle", "running", "interrupting", "handoff", "lost"}
 BUSY_REJECT_COMMANDS = {"run", "resume", "query", "switch", "archive-session"}
 STARTING_RECOVERY_GRACE_SECONDS = 5.0
+REMOTE_COMMANDS = (
+    "help",
+    "status",
+    "list-sessions",
+    "list-tasks",
+    "switch",
+    "run",
+    "resume",
+    "query",
+    "archive-session",
+    "interrupt",
+    "force-run",
+    "force-resume",
+    "recover",
+)
 
 
 class ControllerError(RuntimeError):
@@ -104,6 +120,8 @@ class Controller:
         self._transient_command_id = None
         command = self._normalize_command(parsed_command)
         self._require_idle_or_recoverable(command)
+        if command.command == "help":
+            return self._help()
         if command.command == "status":
             return self._status()
         if command.command == "list-sessions":
@@ -278,6 +296,50 @@ class Controller:
             "cwd": active_cwd,
         }
 
+    def _help(self) -> dict[str, Any]:
+        command_block = {
+            "start": ENVELOPE_START,
+            "end": ENVELOPE_END,
+            "required_fields": ["request-id", "cmd", "token"],
+            "optional_fields": ["task", "cwd", "session", "prompt"],
+        }
+        example_lines = [
+            f"subject: {self.config.subject_prefix} status",
+            ENVELOPE_START,
+            "request-id: req-001",
+            "cmd: status",
+            "token: <shared-secret>",
+            ENVELOPE_END,
+        ]
+        return {
+            "subject_prefix": self.config.subject_prefix,
+            "commands": list(REMOTE_COMMANDS),
+            "command_envelope": command_block,
+            "notes": [
+                "Subject must contain the configured prefix.",
+                "Only messages with a top-level command envelope are processed.",
+                "run starts a new session; resume/query continue an existing one.",
+                "force-run and force-resume preempt the active execution.",
+            ],
+            "examples": {
+                "status": "\n".join(example_lines),
+                "run": "\n".join(
+                    [
+                        f"subject: {self.config.subject_prefix} run",
+                        ENVELOPE_START,
+                        "request-id: req-002",
+                        "cmd: run",
+                        "task: mail-controller",
+                        "cwd: /abs/path/to/repo",
+                        "token: <shared-secret>",
+                        "prompt:",
+                        "summarize the current repo state",
+                        ENVELOPE_END,
+                    ]
+                ),
+            },
+        }
+
     def _list_sessions(self) -> dict[str, Any]:
         sessions = self.store.list_sessions()
         payload = []
@@ -298,7 +360,7 @@ class Controller:
         return {"tasks": [{"task": task.name, "cwd": task.cwd} for task in tasks]}
 
     def _require_idle_or_recoverable(self, command: _ParsedCommand) -> None:
-        if command.command in {"status", "list-sessions", "list-tasks", "recover"}:
+        if command.command in {"help", "status", "list-sessions", "list-tasks", "recover"}:
             return
         self._reconcile_stale_lock()
         lock = self.store.get_runtime_lock()
