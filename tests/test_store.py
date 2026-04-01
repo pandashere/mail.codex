@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import datetime
 import pytest
 import sqlite3
 
@@ -12,6 +13,19 @@ def test_record_command_is_idempotent_by_sender_and_request_id(tmp_path: Path):
     first = store.record_command("mail", "ops@example.com", "req-1", "msg-1", {"cmd": "status"})
     second = store.record_command("mail", "ops@example.com", "req-1", "msg-2", {"cmd": "status"})
     assert first.command_id == second.command_id
+
+
+def test_create_task_if_missing_does_not_overwrite_existing_cwd(tmp_path: Path):
+    store = Store(tmp_path / "state.db")
+    store.initialize()
+
+    first, created_first = store.create_task_if_missing("task-a", "/tmp/first")
+    second, created_second = store.create_task_if_missing("task-a", "/tmp/second")
+
+    assert created_first is True
+    assert created_second is False
+    assert first.task_id == second.task_id
+    assert second.cwd == "/tmp/first"
 
 
 def test_store_tracks_current_task_latest_session_and_archived_sessions(tmp_path: Path):
@@ -804,3 +818,324 @@ def test_create_execution_raises_for_unknown_session(tmp_path: Path):
 
     with pytest.raises(ValueError, match="unknown session"):
         store.create_execution(command.command_id, "session-missing")
+
+
+def test_initialize_backfills_report_delivery_status_for_existing_reports(tmp_path: Path):
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            cwd TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            latest_session_id TEXT,
+            latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE sessions (
+            session_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks(task_id),
+            codex_thread_id TEXT,
+            cwd TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE commands (
+            command_id TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL,
+            source_sender TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            source_message_id TEXT NOT NULL,
+            parsed_command_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision_reason TEXT NOT NULL DEFAULT '',
+            result_summary_json TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE TABLE executions (
+            execution_id TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL REFERENCES commands(command_id),
+            session_id TEXT NOT NULL REFERENCES sessions(session_id),
+            pid INTEGER,
+            process_group_id INTEGER,
+            last_message_path TEXT,
+            state TEXT NOT NULL,
+            exit_reason TEXT,
+            report_status TEXT,
+            report_payload_json TEXT,
+            report_attached_at TEXT,
+            last_event_at TEXT,
+            started_at TEXT NOT NULL,
+            ended_at TEXT
+        );
+        CREATE TABLE execution_reports (
+            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+            report_status TEXT,
+            report_payload_json TEXT NOT NULL,
+            attached_at TEXT NOT NULL,
+            source_priority INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE runtime_lock (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            active_task_id TEXT,
+            active_session_id TEXT,
+            active_command_id TEXT,
+            active_execution_id TEXT,
+            lock_state TEXT NOT NULL,
+            heartbeat_at TEXT,
+            since TEXT NOT NULL
+        );
+        CREATE TABLE controller_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            current_task_id TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO tasks (task_id, name, cwd, latest_session_id, latest_session_is_explicit, archived) "
+        "VALUES ('task-1', 'task-a', '/tmp/task-a', 'session-1', 1, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+        "VALUES ('session-1', 'task-1', 'thread-1', '/tmp/task-a', 'idle', '', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO commands (command_id, source_type, source_sender, request_id, source_message_id, parsed_command_json, status, created_at) "
+        "VALUES ('cmd-1', 'mail', 'ops@example.com', 'req-1', 'msg-1', '{\"cmd\":\"run\"}', 'succeeded', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO executions (execution_id, command_id, session_id, state, report_status, report_payload_json, report_attached_at, started_at, ended_at) "
+        "VALUES ('exec-1', 'cmd-1', 'session-1', 'ended', 'completed', '{\"summary\":\"historic\"}', '2026-01-01T00:00:01+00:00', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:01+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    store.initialize()
+
+    execution = store.get_execution("exec-1")
+    assert execution.report_delivery_status == "sent"
+
+
+def test_initialize_leaves_recent_report_delivery_unset(tmp_path: Path):
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            cwd TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            latest_session_id TEXT,
+            latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE sessions (
+            session_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks(task_id),
+            codex_thread_id TEXT,
+            cwd TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE commands (
+            command_id TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL,
+            source_sender TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            source_message_id TEXT NOT NULL,
+            parsed_command_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision_reason TEXT NOT NULL DEFAULT '',
+            result_summary_json TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE TABLE executions (
+            execution_id TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL REFERENCES commands(command_id),
+            session_id TEXT NOT NULL REFERENCES sessions(session_id),
+            pid INTEGER,
+            process_group_id INTEGER,
+            last_message_path TEXT,
+            state TEXT NOT NULL,
+            exit_reason TEXT,
+            report_status TEXT,
+            report_payload_json TEXT,
+            report_attached_at TEXT,
+            last_event_at TEXT,
+            started_at TEXT NOT NULL,
+            ended_at TEXT
+        );
+        CREATE TABLE execution_reports (
+            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+            report_status TEXT,
+            report_payload_json TEXT NOT NULL,
+            attached_at TEXT NOT NULL,
+            source_priority INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE runtime_lock (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            active_task_id TEXT,
+            active_session_id TEXT,
+            active_command_id TEXT,
+            active_execution_id TEXT,
+            lock_state TEXT NOT NULL,
+            heartbeat_at TEXT,
+            since TEXT NOT NULL
+        );
+        CREATE TABLE controller_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            current_task_id TEXT
+        );
+        """
+    )
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+    conn.execute(
+        "INSERT INTO tasks (task_id, name, cwd, latest_session_id, latest_session_is_explicit, archived) "
+        "VALUES ('task-1', 'task-a', '/tmp/task-a', 'session-1', 1, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+        "VALUES ('session-1', 'task-1', 'thread-1', '/tmp/task-a', 'idle', '', 0, ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO commands (command_id, source_type, source_sender, request_id, source_message_id, parsed_command_json, status, created_at) "
+        "VALUES ('cmd-1', 'mail', 'ops@example.com', 'req-1', 'msg-1', '{\"cmd\":\"run\"}', 'succeeded', ?)",
+        (now,),
+    )
+    conn.execute(
+        "INSERT INTO executions (execution_id, command_id, session_id, state, report_status, report_payload_json, report_attached_at, started_at, ended_at) "
+        "VALUES ('exec-1', 'cmd-1', 'session-1', 'ended', 'completed', '{\"summary\":\"recent\"}', ?, ?, ?)",
+        (now, now, now),
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    store.initialize()
+
+    execution = store.get_execution("exec-1")
+    assert execution.report_delivery_status is None
+
+
+def test_initialize_marks_legacy_inline_pending_without_target_as_sent(tmp_path: Path):
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            cwd TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            latest_session_id TEXT,
+            latest_session_is_explicit INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE sessions (
+            session_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks(task_id),
+            codex_thread_id TEXT,
+            cwd TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE commands (
+            command_id TEXT PRIMARY KEY,
+            source_type TEXT NOT NULL,
+            source_sender TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            source_message_id TEXT NOT NULL,
+            parsed_command_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision_reason TEXT NOT NULL DEFAULT '',
+            result_summary_json TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE TABLE executions (
+            execution_id TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL REFERENCES commands(command_id),
+            session_id TEXT NOT NULL REFERENCES sessions(session_id),
+            pid INTEGER,
+            process_group_id INTEGER,
+            last_message_path TEXT,
+            state TEXT NOT NULL,
+            exit_reason TEXT,
+            report_status TEXT,
+            report_payload_json TEXT,
+            report_attached_at TEXT,
+            report_delivery_status TEXT,
+            report_delivery_updated_at TEXT,
+            last_event_at TEXT,
+            started_at TEXT NOT NULL,
+            ended_at TEXT
+        );
+        CREATE TABLE execution_reports (
+            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            execution_id TEXT NOT NULL REFERENCES executions(execution_id),
+            report_status TEXT,
+            report_payload_json TEXT NOT NULL,
+            attached_at TEXT NOT NULL,
+            source_priority INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE runtime_lock (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            active_task_id TEXT,
+            active_session_id TEXT,
+            active_command_id TEXT,
+            active_execution_id TEXT,
+            lock_state TEXT NOT NULL,
+            heartbeat_at TEXT,
+            since TEXT NOT NULL
+        );
+        CREATE TABLE controller_state (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            current_task_id TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO tasks (task_id, name, cwd, latest_session_id, latest_session_is_explicit, archived) "
+        "VALUES ('task-1', 'task-a', '/tmp/task-a', 'session-1', 1, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions (session_id, task_id, codex_thread_id, cwd, status, summary, archived, created_at, updated_at) "
+        "VALUES ('session-1', 'task-1', 'thread-1', '/tmp/task-a', 'idle', '', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO commands (command_id, source_type, source_sender, request_id, source_message_id, parsed_command_json, status, created_at) "
+        "VALUES ('cmd-1', 'mail', 'ops@example.com', 'req-1', 'msg-1', '{\"cmd\":\"run\"}', 'failed', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO executions (execution_id, command_id, session_id, state, report_status, report_payload_json, "
+        "report_attached_at, report_delivery_status, report_delivery_updated_at, started_at, ended_at) "
+        "VALUES ('exec-1', 'cmd-1', 'session-1', 'ended', 'interrupted', '{\"summary\":\"legacy-inline\"}', "
+        "'2026-01-01T00:00:01+00:00', 'inline_pending', '2026-01-01T00:00:01+00:00', "
+        "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:01+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    store.initialize()
+
+    execution = store.get_execution("exec-1")
+    assert execution.report_delivery_status == "sent"

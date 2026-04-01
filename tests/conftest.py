@@ -245,6 +245,10 @@ class _HarnessRunner:
         self._polled_execution_ids.add(execution_id)
         return {"exit_reason": "completed", "state": "ended"}
 
+    def interrupt(self, execution: object, grace_seconds: float, hard_stop_seconds: float):
+        del execution, grace_seconds, hard_stop_seconds
+        return SimpleNamespace(exit_reason="interrupted")
+
     def capture_thread_id(self, started: object, *, default: str = "", timeout_seconds: float = 0.1) -> str:
         del timeout_seconds
         thread_id = getattr(started, "codex_thread_id", "") or ""

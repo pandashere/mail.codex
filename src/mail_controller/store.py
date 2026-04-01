@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 
 
 _UNSET = object()
+_REPORT_DELIVERY_STALE_SECONDS = 300.0
+_DELIVERY_BACKFILL_HISTORY_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,11 @@ class Execution:
     report_status: str | None
     report_payload: dict[str, Any] | None
     report_attached_at: str | None
+    report_delivery_status: str | None
+    report_delivery_updated_at: str | None
+    report_delivery_to: str | None
+    report_delivery_request_id: str | None
+    report_delivery_subject: str | None
     last_event_at: str | None
     started_at: str
     ended_at: str | None
@@ -139,6 +146,43 @@ class Store:
             }
             if "report_attached_at" not in execution_cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN report_attached_at TEXT")
+            added_report_delivery_status = "report_delivery_status" not in execution_cols
+            added_report_delivery_updated_at = "report_delivery_updated_at" not in execution_cols
+            if added_report_delivery_status:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_delivery_status TEXT")
+            if added_report_delivery_updated_at:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_delivery_updated_at TEXT")
+            if added_report_delivery_status or added_report_delivery_updated_at:
+                cutoff = datetime.now(timezone.utc).timestamp() - _DELIVERY_BACKFILL_HISTORY_SECONDS
+                rows = conn.execute(
+                    "SELECT execution_id, COALESCE(report_attached_at, last_event_at, started_at) AS delivery_ts "
+                    "FROM executions WHERE report_payload_json IS NOT NULL AND report_delivery_status IS NULL"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        delivery_ts = datetime.fromisoformat(str(row["delivery_ts"])).timestamp()
+                    except (TypeError, ValueError):
+                        delivery_ts = 0.0
+                    if delivery_ts <= cutoff:
+                        conn.execute(
+                            "UPDATE executions SET report_delivery_status = 'sent', "
+                            "report_delivery_updated_at = ? WHERE execution_id = ?",
+                            (row["delivery_ts"], row["execution_id"]),
+                        )
+            if "report_delivery_to" not in execution_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_delivery_to TEXT")
+            if "report_delivery_request_id" not in execution_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_delivery_request_id TEXT")
+            if "report_delivery_subject" not in execution_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN report_delivery_subject TEXT")
+            conn.execute(
+                "UPDATE executions SET report_delivery_status = 'sent', "
+                "report_delivery_updated_at = COALESCE(report_delivery_updated_at, report_attached_at, last_event_at, started_at) "
+                "WHERE report_delivery_status = 'inline_pending' "
+                "AND report_delivery_to IS NULL "
+                "AND report_delivery_request_id IS NULL "
+                "AND report_delivery_subject IS NULL"
+            )
             execution_report_cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(execution_reports)").fetchall()
@@ -200,6 +244,31 @@ class Store:
                 (task_id, name, cwd),
             )
         return self.get_task(name)
+
+    def create_task_if_missing(self, name: str, cwd: str) -> tuple[Task, bool]:
+        task_id = self._new_id()
+        created = False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                "INSERT INTO tasks (task_id, name, cwd) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO NOTHING",
+                (task_id, name, cwd),
+            )
+            created = cursor.rowcount > 0
+        return self.get_task(name), created
+
+    def delete_task_if_unused(self, name: str) -> None:
+        task = self.get_task(name)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT 1 FROM sessions WHERE task_id = ? LIMIT 1",
+                (task.task_id,),
+            ).fetchone()
+            if row is not None:
+                return
+            conn.execute("DELETE FROM tasks WHERE task_id = ?", (task.task_id,))
 
     def get_task(self, name: str) -> Task:
         row = self._connect().execute(
@@ -274,6 +343,7 @@ class Store:
         task_name: str,
         cwd: str,
         archived: bool = False,
+        publish_latest: bool = True,
     ) -> Session:
         task = self.get_task(task_name)
         now = self._now()
@@ -285,7 +355,7 @@ class Store:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, task.task_id, None, cwd, "idle", int(archived), now, now),
             )
-            if not archived or not task.latest_session_is_explicit:
+            if publish_latest and (not archived or not task.latest_session_is_explicit):
                 conn.execute(
                     "UPDATE tasks SET latest_session_id = ?, latest_session_is_explicit = 0 WHERE task_id = ?",
                     (session_id, task.task_id),
@@ -293,7 +363,27 @@ class Store:
         return self.get_session(session_id)
 
     def create_new_session_for_run(self, task_name: str, cwd: str) -> Session:
-        return self.create_session(self._new_id(), task_name, cwd, archived=False)
+        return self.create_session(
+            self._new_id(),
+            task_name,
+            cwd,
+            archived=False,
+            publish_latest=False,
+        )
+
+    def delete_session(self, session_id: str) -> None:
+        session = self.get_session(session_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM sessions WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.execute(
+                "UPDATE tasks SET latest_session_id = NULL, latest_session_is_explicit = 0 "
+                "WHERE task_id = ? AND latest_session_id = ?",
+                (session.task_id, session_id),
+            )
 
     def get_session(self, session_id: str) -> Session:
         row = self._connect().execute(
@@ -452,6 +542,15 @@ class Store:
             finished_at=row["finished_at"],
         )
 
+    def find_command_by_sender_request(self, sender: str, request_id: str) -> Command | None:
+        row = self._connect().execute(
+            "SELECT command_id FROM commands WHERE source_sender = ? AND request_id = ?",
+            (sender, request_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return self.get_command(str(row["command_id"]))
+
     def get_command_result(self, command_id: str) -> dict[str, Any] | None:
         return self.get_command(command_id).result_summary
 
@@ -509,10 +608,18 @@ class Store:
             )
         return self.get_execution(execution_id)
 
+    def delete_execution(self, execution_id: str) -> None:
+        self.get_execution(execution_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM executions WHERE execution_id = ?", (execution_id,))
+
     def get_execution(self, execution_id: str) -> Execution:
         row = self._connect().execute(
             "SELECT execution_id, command_id, session_id, pid, process_group_id, last_message_path, state, "
-            "exit_reason, report_status, report_payload_json, report_attached_at, last_event_at, started_at, ended_at "
+            "exit_reason, report_status, report_payload_json, report_attached_at, "
+            "report_delivery_status, report_delivery_updated_at, report_delivery_to, "
+            "report_delivery_request_id, report_delivery_subject, last_event_at, started_at, ended_at "
             "FROM executions WHERE execution_id = ?",
             (execution_id,),
         ).fetchone()
@@ -530,6 +637,11 @@ class Store:
             report_status=row["report_status"],
             report_payload=self._parse_json(row["report_payload_json"]),
             report_attached_at=row["report_attached_at"],
+            report_delivery_status=row["report_delivery_status"],
+            report_delivery_updated_at=row["report_delivery_updated_at"],
+            report_delivery_to=row["report_delivery_to"],
+            report_delivery_request_id=row["report_delivery_request_id"],
+            report_delivery_subject=row["report_delivery_subject"],
             last_event_at=row["last_event_at"],
             started_at=row["started_at"],
             ended_at=row["ended_at"],
@@ -564,7 +676,16 @@ class Store:
             )
         return self.get_execution(execution_id)
 
-    def attach_report(self, execution_id: str, report: dict[str, Any]) -> None:
+    def attach_report(
+        self,
+        execution_id: str,
+        report: dict[str, Any],
+        *,
+        delivery_status: str | None = None,
+        delivery_to: str | None = None,
+        delivery_request_id: str | None = None,
+        delivery_subject: str | None = None,
+    ) -> None:
         self.get_execution(execution_id)
         now = self._now()
         report_status = report.get("execution_status")
@@ -577,11 +698,31 @@ class Store:
                 "VALUES (?, ?, ?, ?, ?)",
                 (execution_id, report_status, self._json(report), now, 1),
             )
-            conn.execute(
-                "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
-                "WHERE execution_id = ?",
-                (report_status, self._json(report), now, now, execution_id),
-            )
+            if delivery_status is None:
+                conn.execute(
+                    "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, last_event_at = ? "
+                    "WHERE execution_id = ?",
+                    (report_status, self._json(report), now, now, execution_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE executions SET report_status = ?, report_payload_json = ?, report_attached_at = ?, "
+                    "report_delivery_status = ?, report_delivery_updated_at = ?, "
+                    "report_delivery_to = ?, report_delivery_request_id = ?, report_delivery_subject = ?, last_event_at = ? "
+                    "WHERE execution_id = ?",
+                    (
+                        report_status,
+                        self._json(report),
+                        now,
+                        delivery_status,
+                        now,
+                        delivery_to,
+                        delivery_request_id,
+                        delivery_subject,
+                        now,
+                        execution_id,
+                    ),
+                )
 
     def list_nonterminal_executions(self) -> list[Execution]:
         rows = self._connect().execute(
@@ -623,6 +764,96 @@ class Store:
             if isinstance(parsed, dict):
                 reports.append(parsed)
         return reports
+
+    def list_report_delivery_candidates(self) -> list[Execution]:
+        rows = self._connect().execute(
+            "SELECT execution_id FROM executions "
+            "WHERE report_payload_json IS NOT NULL "
+            "AND COALESCE(report_delivery_status, '') != 'sent' "
+            "ORDER BY COALESCE(report_attached_at, started_at) ASC"
+        ).fetchall()
+        return [self.get_execution(str(row["execution_id"])) for row in rows]
+
+    def mark_report_inline_pending(
+        self,
+        execution_id: str,
+        *,
+        to_address: str,
+        request_id: str,
+        subject: str,
+    ) -> None:
+        self.get_execution(execution_id)
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET report_delivery_status = ?, report_delivery_updated_at = ?, "
+                "report_delivery_to = ?, report_delivery_request_id = ?, report_delivery_subject = ? "
+                "WHERE execution_id = ?",
+                ("inline_pending", now, to_address, request_id, subject, execution_id),
+            )
+
+    def claim_report_delivery(self, execution_id: str) -> bool:
+        self.get_execution(execution_id)
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT report_delivery_status, report_delivery_updated_at "
+                "FROM executions WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            assert row is not None
+            status = row["report_delivery_status"]
+            updated_at = row["report_delivery_updated_at"]
+            claimable = status is None
+            if status == "sending":
+                try:
+                    last_update = datetime.fromisoformat(str(updated_at))
+                except (TypeError, ValueError):
+                    claimable = True
+                else:
+                    claimable = (
+                        datetime.now(timezone.utc) - last_update
+                    ).total_seconds() >= _REPORT_DELIVERY_STALE_SECONDS
+            if status == "inline_pending":
+                try:
+                    last_update = datetime.fromisoformat(str(updated_at))
+                except (TypeError, ValueError):
+                    claimable = True
+                else:
+                    claimable = (
+                        datetime.now(timezone.utc) - last_update
+                    ).total_seconds() >= _REPORT_DELIVERY_STALE_SECONDS
+            if not claimable:
+                return False
+            cursor = conn.execute(
+                "UPDATE executions SET report_delivery_status = ?, report_delivery_updated_at = ? "
+                "WHERE execution_id = ?",
+                ("sending", now, execution_id),
+            )
+        return cursor.rowcount > 0
+
+    def mark_report_delivered(self, execution_id: str) -> None:
+        self.get_execution(execution_id)
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET report_delivery_status = ?, report_delivery_updated_at = ? "
+                "WHERE execution_id = ?",
+                ("sent", now, execution_id),
+            )
+
+    def reset_report_delivery(self, execution_id: str) -> None:
+        self.get_execution(execution_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE executions SET report_delivery_status = NULL, report_delivery_updated_at = NULL "
+                "WHERE execution_id = ? AND report_delivery_status IN (?, ?)",
+                (execution_id, "sending", "inline_pending"),
+            )
 
     def get_active_execution(self) -> Execution | None:
         lock = self.get_runtime_lock()
@@ -839,27 +1070,49 @@ class Store:
             since=row["since"],
         )
 
-    def transfer_lock_to(self, execution_id: str, *, lock_state: str) -> None:
+    def transfer_lock_to(
+        self,
+        execution_id: str,
+        *,
+        lock_state: str,
+        expected_lock_state: str | None = None,
+        expected_previous_execution_id: str | None | object = _UNSET,
+    ) -> bool:
         execution = self.get_execution(execution_id)
         session = self.get_session(execution.session_id)
         now = self._now()
+        updated = False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
+            where_clause = "singleton = 1"
+            params: list[Any] = [
+                session.task_id,
+                session.session_id,
+                execution.command_id,
+                execution.execution_id,
+                lock_state,
+                now,
+                now,
+            ]
+            if expected_lock_state is not None:
+                where_clause += " AND lock_state = ?"
+                params.append(expected_lock_state)
+            if expected_previous_execution_id is not _UNSET:
+                if expected_previous_execution_id is None:
+                    where_clause += " AND active_execution_id IS NULL"
+                else:
+                    where_clause += " AND active_execution_id = ?"
+                    params.append(expected_previous_execution_id)
+            cursor = conn.execute(
                 "UPDATE runtime_lock SET active_task_id = ?, active_session_id = ?, active_command_id = ?, "
                 "active_execution_id = ?, lock_state = ?, heartbeat_at = ?, since = ? "
-                "WHERE singleton = 1",
-                (
-                    session.task_id,
-                    session.session_id,
-                    execution.command_id,
-                    execution.execution_id,
-                    lock_state,
-                    now,
-                    now,
-                ),
+                f"WHERE {where_clause}",
+                params,
             )
-        self._lock_history.append(lock_state)
+            updated = cursor.rowcount > 0
+        if updated:
+            self._lock_history.append(lock_state)
+        return updated
 
     def clear_lock(self, *, expected_execution_id: str | None | object = _UNSET) -> bool:
         now = self._now()

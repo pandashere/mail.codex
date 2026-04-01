@@ -221,6 +221,9 @@ def test_automatic_stale_lock_reconciliation_clears_dead_running_lock(tmp_path):
     assert runner.start_calls == 1
     report = store.execution_reports_for(execution_id)[-1]
     assert report["summary"] == "controller recovery report (stale_running_lock)"
+    reconciled = store.get_command(store.get_execution(execution_id).command_id)
+    assert reconciled.status == "failed"
+    assert reconciled.result_summary == {"status": "failed", "final_report": report}
 
 
 def test_recover_clears_lost_lock_when_process_can_be_killed(tmp_path):
@@ -392,13 +395,16 @@ def test_interrupt_lost_marks_lock_lost_and_persists_fallback_report(tmp_path):
 
 def test_interrupt_success_returns_report_and_releases_lock(tmp_path):
     store = make_store(tmp_path)
-    seed_active_execution(store, request_id="req-interrupt-ok", lock_state="running")
+    execution_id = seed_active_execution(store, request_id="req-interrupt-ok", lock_state="running")
     runner = FakeRunner(interrupt_exit_reason="interrupted")
     controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
 
     result = controller.handle({"cmd": "interrupt"})
     assert "final_report" in result
     assert store.get_runtime_lock().lock_state == "idle"
+    interrupted = store.get_command(store.get_execution(execution_id).command_id)
+    assert interrupted.status == "failed"
+    assert interrupted.result_summary == {"status": "failed", "final_report": result["final_report"]}
 
 
 def test_duplicate_request_returns_cached_rejection_without_replaying(tmp_path):
@@ -461,6 +467,56 @@ def test_duplicate_started_inbound_command_reports_running_until_finalized(tmp_p
     command = store.get_command(command_id)
     assert command.status == "running"
     assert command.finished_at is None
+
+
+def test_duplicate_inbound_request_returns_terminal_report_after_interrupt(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner(interrupt_exit_reason="interrupted")
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-live-interrupt",
+        "message_id": "msg-live-interrupt",
+    }
+
+    first = controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+    controller.handle({"cmd": "interrupt"})
+
+    duplicate = controller.handle_inbound(
+        envelope,
+        {"cmd": "status", "task": "task-a", "prompt": "later duplicate"},
+    )
+
+    assert duplicate["status"] == "failed"
+    assert "final_report" in duplicate
+    assert duplicate["final_report"]["execution_status"] == "interrupted"
+
+
+def test_duplicate_inbound_request_returns_terminal_report_after_stale_reconcile(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    runner = FakeRunner(process_is_alive=False)
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    envelope = {
+        "source_type": "mail",
+        "sender": "ops@example.com",
+        "request_id": "req-live-stale",
+        "message_id": "msg-live-stale",
+    }
+
+    controller.handle_inbound(envelope, {"cmd": "run", "task": "task-a", "prompt": "do work"})
+    controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "retry"})
+
+    duplicate = controller.handle_inbound(
+        envelope,
+        {"cmd": "status", "task": "task-a", "prompt": "later duplicate"},
+    )
+
+    assert duplicate["status"] == "failed"
+    assert "final_report" in duplicate
+    assert duplicate["final_report"]["summary"] == "controller recovery report (stale_running_lock)"
 
 
 def test_running_lock_with_missing_execution_fails_closed(tmp_path):
@@ -671,6 +727,69 @@ def test_standard_resume_marks_execution_starting_before_runner_resume(tmp_path)
     assert observed["execution_state"] == "starting"
     assert lock.lock_state == "running"
     assert lock.active_execution_id == observed["execution_id"]
+
+
+def test_standard_run_claim_fails_if_another_controller_wins_after_idle_check(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    first_runner = FakeRunner()
+    second_runner = FakeRunner()
+    first = Controller(store=store, runner=first_runner, config=make_config(tmp_path))
+    second = Controller(store=store, runner=second_runner, config=make_config(tmp_path))
+    first_command = first._normalize_command({"cmd": "run", "task": "task-a", "prompt": "first"})
+    second_command = second._normalize_command({"cmd": "run", "task": "task-a", "prompt": "second"})
+
+    first._require_idle_or_recoverable(first_command)
+    second._require_idle_or_recoverable(second_command)
+
+    winner = first._start_run(first_command)
+
+    with pytest.raises(ControllerBusyError, match="busy"):
+        second._start_run(second_command)
+
+    assert first_runner.start_calls == 1
+    assert second_runner.start_calls == 0
+    sessions = store.list_sessions()
+    assert len(sessions) == 1
+    assert sessions[0].session_id == winner["session_id"]
+    losing_command = store.get_command(str(second._transient_command_id))
+    assert losing_command.status == "rejected"
+    assert losing_command.result_summary == {"status": "rejected", "error": "busy"}
+
+
+def test_new_task_run_claim_loss_does_not_leave_phantom_task(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/task-a")
+    first_runner = FakeRunner()
+    second_runner = FakeRunner()
+    first = Controller(store=store, runner=first_runner, config=make_config(tmp_path))
+    second = Controller(store=store, runner=second_runner, config=make_config(tmp_path))
+    first_command = first._normalize_command({"cmd": "run", "task": "task-a", "prompt": "first"})
+    second_command = second._normalize_command(
+        {"cmd": "run", "task": "task-b", "cwd": "/tmp/task-b", "prompt": "second"}
+    )
+
+    first._require_idle_or_recoverable(first_command)
+    second._require_idle_or_recoverable(second_command)
+    first._start_run(first_command)
+
+    with pytest.raises(ControllerBusyError, match="busy"):
+        second._start_run(second_command)
+
+    assert store.find_task("task-b") is None
+    assert [task.name for task in store.list_tasks()] == ["task-a"]
+    assert second_runner.start_calls == 0
+
+
+def test_run_adopts_cwd_for_existing_task_without_any_sessions(tmp_path):
+    store = make_store(tmp_path)
+    store.create_task("task-a", "/tmp/original")
+    controller = Controller(store=store, runner=FakeRunner(), config=make_config(tmp_path))
+
+    result = controller.handle({"cmd": "run", "task": "task-a", "cwd": "/tmp/winner", "prompt": "do work"})
+
+    assert store.get_session(result["session_id"]).cwd == "/tmp/winner"
+    assert store.get_task("task-a").cwd == "/tmp/winner"
 
 
 def test_recover_does_not_clear_starting_execution_without_process_identity(tmp_path):
@@ -968,6 +1087,56 @@ def test_force_resume_prevalidates_successor_before_interrupting_current_executi
     assert runner.interrupt_calls == 0
     assert lock.lock_state == "running"
     assert lock.active_execution_id == execution_id
+
+
+def test_force_run_handoff_claim_failure_does_not_start_orphan_successor(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    original_execution_id = seed_active_execution(store, request_id="req-force-run-handoff", lock_state="running")
+    runner = FakeRunner(interrupt_exit_reason="interrupted")
+    controller = Controller(store=store, runner=runner, config=make_config(tmp_path))
+    original_transfer_lock_to = store.transfer_lock_to
+    replacement: dict[str, str] = {}
+
+    def hijack_transfer_lock_to(
+        execution_id: str,
+        *,
+        lock_state: str,
+        expected_lock_state: str | None = None,
+        expected_previous_execution_id: str | None | object = None,
+    ) -> bool:
+        if expected_lock_state == "handoff" and not replacement:
+            store.create_task("task-b", "/tmp/task-b")
+            store.create_session("session-b", "task-b", "/tmp/task-b")
+            command = store.record_command(
+                source_type="mail",
+                sender="ops@example.com",
+                request_id="req-force-run-other",
+                message_id="msg-force-run-other",
+                parsed_command={"cmd": "run", "task": "task-b", "prompt": "replacement"},
+            )
+            store.claim_command(command.command_id)
+            newer = store.create_execution(command.command_id, "session-b")
+            original_transfer_lock_to(newer.execution_id, lock_state="running")
+            replacement["execution_id"] = newer.execution_id
+            return False
+        return original_transfer_lock_to(
+            execution_id,
+            lock_state=lock_state,
+            expected_lock_state=expected_lock_state,
+            expected_previous_execution_id=expected_previous_execution_id,
+        )
+
+    monkeypatch.setattr(store, "transfer_lock_to", hijack_transfer_lock_to)
+
+    with pytest.raises(RuntimeError, match="recovery_required"):
+        controller.handle({"cmd": "force-run", "task": "task-a", "cwd": "/tmp/task-a", "prompt": "replace"})
+
+    lock = store.get_runtime_lock()
+    assert runner.interrupt_calls == 1
+    assert runner.start_calls == 0
+    assert lock.lock_state == "running"
+    assert lock.active_execution_id == replacement["execution_id"]
+    assert lock.active_execution_id != original_execution_id
 
 
 def test_explicit_followup_task_without_session_does_not_fall_back_to_current_task(tmp_path):

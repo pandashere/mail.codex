@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from mail_controller.cli import main
+from mail_controller.service import MailControllerService
 import pytest
 
 from mail_controller.controller import ControllerBusyError
@@ -124,6 +125,242 @@ def test_service_sends_reject_reply_for_cached_recovery_required_result(service_
 
     assert "[codex] rejected" in reply
     assert "recovery_required" in reply
+
+
+def test_service_uses_canonical_command_name_for_cached_terminal_report(service_harness):
+    store = service_harness.store
+    store.create_task("task-a", "/tmp/task-a")
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-304",
+        message_id="msg-304-a",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    store.mark_command_finished(
+        command.command_id,
+        status="failed",
+        result_summary={
+            "status": "failed",
+            "final_report": {
+                "execution_status": "failed",
+                "report_source": "controller_fallback",
+                "bootstrap_skill_loaded": True,
+                "summary": "cached failure",
+                "current_task": "task-a",
+                "current_session": "session-a",
+                "cwd": "/tmp/task-a",
+                "last_known_action": "cached",
+                "artifacts_or_changes": [],
+                "next_recommended_action": [],
+                "needs_attention": True,
+            },
+        },
+    )
+
+    reply = service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-304
+        cmd: status
+        token: s3cr3t
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] status",
+    )
+
+    assert "[codex] report run" in reply
+    assert "cached failure" in reply
+
+
+def test_overlapping_drainers_do_not_send_duplicate_reports(service_harness):
+    service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-305
+        cmd: run
+        task: mail-controller
+        cwd: /tmp/mail-controller
+        token: s3cr3t
+        prompt:
+        start the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] run",
+    )
+    execution = service_harness.store.list_nonterminal_executions()[0]
+
+    second_service = MailControllerService(
+        config=service_harness.service.config,
+        email_adapter=service_harness.email_adapter,
+        controller=service_harness.controller,
+        store=service_harness.store,
+        runner=service_harness.service.runner,
+    )
+    service_harness.service.store.list_nonterminal_executions = lambda: [execution]
+    second_service.store.list_nonterminal_executions = lambda: [execution]
+    service_harness.service.runner.poll = lambda execution: {"exit_reason": "completed", "state": "ended"}
+    second_service.runner.poll = lambda execution: {"exit_reason": "completed", "state": "ended"}
+
+    service_harness.service.drain_running_executions()
+    second_service.drain_running_executions()
+
+    report_subjects = [
+        message["Subject"]
+        for message in service_harness.smtp.sent_messages
+        if message["Subject"] == "[codex] report run"
+    ]
+    assert len(report_subjects) == 1
+
+
+def test_drain_retries_terminal_report_delivery_for_already_ended_execution(service_harness):
+    service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-306
+        cmd: run
+        task: mail-controller
+        cwd: /tmp/mail-controller
+        token: s3cr3t
+        prompt:
+        start the task
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] run",
+    )
+    execution = service_harness.store.list_nonterminal_executions()[0]
+    report, _ = service_harness.controller.finalize_execution(
+        execution,
+        {"exit_reason": "completed", "state": "ended"},
+    )
+    assert report["report_source"] == "controller_fallback"
+    sent_before = len(service_harness.smtp.sent_messages)
+
+    service_harness.service.drain_running_executions()
+
+    sent_after = len(service_harness.smtp.sent_messages)
+    assert sent_after == sent_before + 1
+    assert service_harness.smtp.sent_messages[-1]["Subject"] == "[codex] report run"
+
+
+def test_inline_interrupt_report_is_not_replayed_by_followup_drain(service_harness):
+    store = service_harness.store
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-inline-run",
+        message_id="msg-inline-run",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    execution = store.create_execution(command.command_id, "session-a")
+    store.bind_process_identity(execution.execution_id, 111, 222)
+    store.transfer_lock_to(execution.execution_id, lock_state="running")
+    service_harness.service.runner.process_is_alive = lambda execution: True
+    sent_before = len(service_harness.smtp.sent_messages)
+
+    interrupt_reply = service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-inline-interrupt
+        cmd: interrupt
+        token: s3cr3t
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] interrupt",
+    )
+    assert "[codex] report interrupt" in interrupt_reply
+
+    service_harness.service.drain_running_executions()
+
+    report_subjects = [
+        message["Subject"]
+        for message in service_harness.smtp.sent_messages[sent_before:]
+        if message["Subject"] == "[codex] report run"
+    ]
+    assert report_subjects == []
+
+
+def test_inline_recover_report_is_not_replayed_by_followup_drain(service_harness):
+    store = service_harness.store
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-inline-recover-run",
+        message_id="msg-inline-recover-run",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    execution = store.create_execution(command.command_id, "session-a")
+    store.bind_process_identity(execution.execution_id, 111, 222)
+    store.transfer_lock_to(execution.execution_id, lock_state="lost")
+    sent_before = len(service_harness.smtp.sent_messages)
+
+    recover_reply = service_harness.process_mail(
+        """
+        [codex-command]
+        request-id: req-inline-recover
+        cmd: recover
+        token: s3cr3t
+        [/codex-command]
+        """,
+        sender="ops@example.com",
+        subject="[codex] recover",
+    )
+    assert "[codex] report recover" in recover_reply
+
+    service_harness.service.drain_running_executions()
+
+    report_subjects = [
+        message["Subject"]
+        for message in service_harness.smtp.sent_messages[sent_before:]
+        if message["Subject"] == "[codex] report run"
+    ]
+    assert report_subjects == []
+
+
+def test_inline_interrupt_send_failure_resets_delivery_state(service_harness, monkeypatch):
+    store = service_harness.store
+    store.create_task("task-a", "/tmp/task-a")
+    store.create_session("session-a", "task-a", "/tmp/task-a")
+    command = store.record_command(
+        source_type="mail",
+        sender="ops@example.com",
+        request_id="req-inline-fail-run",
+        message_id="msg-inline-fail-run",
+        parsed_command={"cmd": "run", "task": "task-a", "prompt": "do work"},
+    )
+    execution = store.create_execution(command.command_id, "session-a")
+    store.bind_process_identity(execution.execution_id, 111, 222)
+    store.transfer_lock_to(execution.execution_id, lock_state="running")
+    service_harness.service.runner.process_is_alive = lambda execution: True
+
+    def raise_once(*args, **kwargs):
+        raise RuntimeError("smtp failed")
+
+    monkeypatch.setattr(service_harness.email_adapter, "send_reply", raise_once)
+
+    with pytest.raises(RuntimeError, match="smtp failed"):
+        service_harness.process_mail(
+            """
+            [codex-command]
+            request-id: req-inline-fail
+            cmd: interrupt
+            token: s3cr3t
+            [/codex-command]
+            """,
+            sender="ops@example.com",
+            subject="[codex] interrupt",
+        )
+
+    refreshed = store.get_execution(execution.execution_id)
+    assert refreshed.report_delivery_status is None
 
 
 @pytest.mark.parametrize("error", [ControllerBusyError("busy"), RuntimeError("recovery_required")])

@@ -47,14 +47,28 @@ class MailControllerService:
                 self._mark_message_seen(envelope)
                 continue
 
-            command_name = self._command_name(parsed_command)
+            command_name = self._resolved_command_name(envelope, parsed_command)
             if "final_report" in result:
-                self.email_adapter.send_reply(
-                    to_address=str(envelope["sender"]),
-                    subject=f"{self.config.subject_prefix} report {command_name}",
-                    body=self.reporting.render_reply(result["final_report"]),
-                    request_id=str(envelope["request_id"]),
-                )
+                execution_id = result.get("execution_id")
+                if execution_id is not None:
+                    try:
+                        self.email_adapter.send_reply(
+                            to_address=str(envelope["sender"]),
+                            subject=f"{self.config.subject_prefix} report {command_name}",
+                            body=self.reporting.render_reply(result["final_report"]),
+                            request_id=str(envelope["request_id"]),
+                        )
+                    except Exception:
+                        self.store.reset_report_delivery(str(execution_id))
+                        raise
+                    self.store.mark_report_delivered(str(execution_id))
+                else:
+                    self.email_adapter.send_reply(
+                        to_address=str(envelope["sender"]),
+                        subject=f"{self.config.subject_prefix} report {command_name}",
+                        body=self.reporting.render_reply(result["final_report"]),
+                        request_id=str(envelope["request_id"]),
+                    )
                 self._mark_message_seen(envelope)
                 continue
             if self._is_reject_result(result):
@@ -85,15 +99,10 @@ class MailControllerService:
             outcome = self.runner.poll(execution)
             if outcome is None:
                 continue
-            report, command = self.controller.finalize_execution(execution, outcome)
-            parsed_command = getattr(command, "parsed_command", {}) or {}
-            command_name = str(parsed_command.get("cmd", "run"))
-            self.email_adapter.send_reply(
-                to_address=str(command.source_sender),
-                subject=f"{self.config.subject_prefix} report {command_name}",
-                body=self.reporting.render_reply(report),
-                request_id=str(command.request_id),
-            )
+            self.controller.finalize_execution(execution, outcome)
+
+        for execution in self.store.list_report_delivery_candidates():
+            self._deliver_terminal_report(execution)
 
     @staticmethod
     def _message_envelope(message: Any) -> dict[str, Any]:
@@ -121,10 +130,50 @@ class MailControllerService:
         command_name = str(parsed_command.get("cmd", "")).strip()
         return command_name or "run"
 
+    def _resolved_command_name(
+        self,
+        envelope: dict[str, Any],
+        parsed_command: dict[str, Any],
+    ) -> str:
+        sender = str(envelope.get("sender", ""))
+        request_id = str(envelope.get("request_id", ""))
+        command = self.store.find_command_by_sender_request(sender, request_id)
+        if command is not None:
+            canonical = command.parsed_command
+            if isinstance(canonical, dict):
+                return self._command_name(canonical)
+        return self._command_name(parsed_command)
+
     @staticmethod
     def _is_reject_result(result: dict[str, Any]) -> bool:
         status = str(result.get("status", "")).strip()
         return status in {"rejected", "failed", "recovery_required"}
+
+    def _deliver_terminal_report(self, execution: Any) -> None:
+        if not self.store.claim_report_delivery(execution.execution_id):
+            return
+        refreshed = self.store.get_execution(execution.execution_id)
+        report = refreshed.report_payload
+        if report is None:
+            self.store.reset_report_delivery(execution.execution_id)
+            return
+        command = self.store.get_command(refreshed.command_id)
+        parsed_command = getattr(command, "parsed_command", {}) or {}
+        command_name = str(parsed_command.get("cmd", "run"))
+        to_address = refreshed.report_delivery_to or str(command.source_sender)
+        request_id = refreshed.report_delivery_request_id or str(command.request_id)
+        subject = refreshed.report_delivery_subject or f"{self.config.subject_prefix} report {command_name}"
+        try:
+            self.email_adapter.send_reply(
+                to_address=to_address,
+                subject=subject,
+                body=self.reporting.render_reply(report),
+                request_id=request_id,
+            )
+        except Exception:
+            self.store.reset_report_delivery(execution.execution_id)
+            raise
+        self.store.mark_report_delivered(execution.execution_id)
 
     def _mark_message_seen(self, envelope: dict[str, Any]) -> None:
         imap_uid = envelope.get("imap_uid")

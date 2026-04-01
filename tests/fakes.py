@@ -207,6 +207,7 @@ def make_config(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         runtime_dir=tmp_path / "runtime",
         codex_skill_dir=skill_dir,
+        subject_prefix="[codex]",
         interrupt_grace_seconds=0.1,
         interrupt_hard_stop_seconds=0.1,
     )

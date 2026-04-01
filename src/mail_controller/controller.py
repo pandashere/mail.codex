@@ -98,6 +98,7 @@ class Controller:
         self.reporting = reporting
         self._active_command_id: str | None = None
         self._transient_command_id: str | None = None
+        self._inline_delivery_targets: dict[str, tuple[str, str, str]] = {}
 
     def handle(self, parsed_command: dict[str, Any] | Any) -> dict[str, Any]:
         self._transient_command_id = None
@@ -152,6 +153,11 @@ class Controller:
             return {"status": current.status, "command_id": current.command_id}
 
         try:
+            self._inline_delivery_targets[command.command_id] = (
+                str(envelope["sender"]),
+                str(envelope["request_id"]),
+                f"{self.config.subject_prefix} report {canonical.command}",
+            )
             with self._command_scope(command.command_id):
                 result = self.handle(canonical.raw)
         except Exception as exc:
@@ -175,6 +181,8 @@ class Controller:
                 decision_reason=str(exc),
             )
             return rejection
+        finally:
+            self._inline_delivery_targets.pop(command.command_id, None)
 
         if not self._result_has_live_execution(result):
             current = self.store.get_command(command.command_id)
@@ -303,7 +311,7 @@ class Controller:
         ):
             raise ControllerBusyError("busy")
 
-    def _resolve_run_target(self, command: _ParsedCommand) -> tuple[Any, str]:
+    def _resolve_run_target(self, command: _ParsedCommand) -> tuple[Any, str, bool]:
         if command.session_id:
             raise ValueError("run cannot accept session")
         if command.task_name:
@@ -311,13 +319,14 @@ class Controller:
             if task is None:
                 if not command.cwd:
                     raise ValueError("new task requires both task and cwd")
-                return self.store.create_task(command.task_name, command.cwd), command.cwd
-            return task, command.cwd or task.cwd
+                task, created = self.store.create_task_if_missing(command.task_name, command.cwd)
+                return task, command.cwd, created
+            return task, command.cwd or task.cwd, False
 
         current_task = self.store.get_current_task()
         if current_task is None:
             raise ValueError("run requires task or current task")
-        return current_task, command.cwd or current_task.cwd
+        return current_task, command.cwd or current_task.cwd, False
 
     def _validate_run_target(self, command: _ParsedCommand) -> None:
         if command.session_id:
@@ -360,13 +369,21 @@ class Controller:
         return {"status": "archived", "session_id": command.session_id}
 
     def _start_run(self, command: _ParsedCommand) -> dict[str, Any]:
-        task, resolved_cwd = self._resolve_run_target(command)
+        task, resolved_cwd, created_new_task = self._resolve_run_target(command)
+        adopt_task_cwd_on_success = created_new_task or (
+            bool(command.cwd)
+            and self.store.get_latest_session_for_task(task.name, include_archived=True) is None
+        )
         session = self.store.create_new_session_for_run(task_name=task.name, cwd=resolved_cwd)
         return self._start_execution_for_session(
             session=session,
             command=command,
             ownership_mode="standard",
             update_current=True,
+            handoff_from_execution_id=None,
+            delete_session_on_claim_failure=True,
+            delete_task_name_on_claim_failure=task.name if created_new_task else None,
+            adopt_task_cwd_on_success=adopt_task_cwd_on_success,
         )
 
     def _handle_resume(self, command: _ParsedCommand) -> dict[str, Any]:
@@ -377,6 +394,10 @@ class Controller:
             command=command,
             update_current=True,
             ownership_mode="standard",
+            handoff_from_execution_id=None,
+            delete_session_on_claim_failure=False,
+            delete_task_name_on_claim_failure=None,
+            adopt_task_cwd_on_success=False,
         )
 
     def _handle_query(self, command: _ParsedCommand) -> dict[str, Any]:
@@ -386,6 +407,10 @@ class Controller:
             command=command,
             update_current=False,
             ownership_mode="standard",
+            handoff_from_execution_id=None,
+            delete_session_on_claim_failure=False,
+            delete_task_name_on_claim_failure=None,
+            adopt_task_cwd_on_success=False,
         )
 
     def _handle_force_run(self, command: _ParsedCommand) -> dict[str, Any]:
@@ -393,7 +418,11 @@ class Controller:
         self._validate_run_target(command)
         interrupted = self._interrupt_active_if_needed(for_handoff=True)
         try:
-            task, resolved_cwd = self._resolve_run_target(command)
+            task, resolved_cwd, created_new_task = self._resolve_run_target(command)
+            adopt_task_cwd_on_success = created_new_task or (
+                bool(command.cwd)
+                and self.store.get_latest_session_for_task(task.name, include_archived=True) is None
+            )
             session = self.store.create_new_session_for_run(task_name=task.name, cwd=resolved_cwd)
             self.store.set_lock_state(
                 active_execution_id=interrupted["execution_id"] if interrupted else None,
@@ -404,13 +433,17 @@ class Controller:
                 command=command,
                 ownership_mode="handoff",
                 update_current=True,
+                handoff_from_execution_id=interrupted["execution_id"] if interrupted else None,
+                delete_session_on_claim_failure=True,
+                delete_task_name_on_claim_failure=task.name if created_new_task else None,
+                adopt_task_cwd_on_success=adopt_task_cwd_on_success,
             )
-            self.store.transfer_lock_to(successor["execution_id"], lock_state="running")
             return successor
         except Exception:
-            self.store.clear_lock(
-                expected_execution_id=interrupted["execution_id"] if interrupted else None
-            )
+            lock = self.store.get_runtime_lock()
+            expected_execution_id = interrupted["execution_id"] if interrupted else None
+            if lock.lock_state == "handoff" and lock.active_execution_id == expected_execution_id:
+                self.store.clear_lock(expected_execution_id=expected_execution_id)
             raise
 
     def _handle_force_resume(self, command: _ParsedCommand) -> dict[str, Any]:
@@ -428,13 +461,17 @@ class Controller:
                 command=command,
                 update_current=True,
                 ownership_mode="handoff",
+                handoff_from_execution_id=interrupted["execution_id"] if interrupted else None,
+                delete_session_on_claim_failure=False,
+                delete_task_name_on_claim_failure=None,
+                adopt_task_cwd_on_success=False,
             )
-            self.store.transfer_lock_to(successor["execution_id"], lock_state="running")
             return successor
         except Exception:
-            self.store.clear_lock(
-                expected_execution_id=interrupted["execution_id"] if interrupted else None
-            )
+            lock = self.store.get_runtime_lock()
+            expected_execution_id = interrupted["execution_id"] if interrupted else None
+            if lock.lock_state == "handoff" and lock.active_execution_id == expected_execution_id:
+                self.store.clear_lock(expected_execution_id=expected_execution_id)
             raise
 
     def _handle_recover(self) -> dict[str, Any]:
@@ -475,17 +512,28 @@ class Controller:
             self.reporting.build_recovery_report(execution, reason=reason)
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
-        self.store.attach_report(execution.execution_id, report)
-        command = self.store.get_command(execution.command_id)
-        if command.status not in TERMINAL_COMMAND_STATUSES:
-            self.store.mark_command_finished(
-                command.command_id,
-                status="failed",
-                result_summary={"status": "failed", "final_report": report},
-                decision_reason=reason,
-            )
+        delivery_target = self._current_inline_delivery_target()
+        self.store.attach_report(
+            execution.execution_id,
+            report,
+            delivery_status="inline_pending" if delivery_target else None,
+            delivery_to=delivery_target[0] if delivery_target else None,
+            delivery_request_id=delivery_target[1] if delivery_target else None,
+            delivery_subject=delivery_target[2] if delivery_target else None,
+        )
+        self._mark_command_terminal_with_report(
+            execution.command_id,
+            report=report,
+            status="failed",
+            decision_reason=reason,
+        )
         self.store.clear_lock(expected_execution_id=execution.execution_id)
-        return {"lock_state": "idle", "recovered": True, "final_report": report}
+        return {
+            "execution_id": execution.execution_id,
+            "lock_state": "idle",
+            "recovered": True,
+            "final_report": report,
+        }
 
     def _reconcile_stale_lock(self) -> None:
         lock = self.store.get_runtime_lock()
@@ -510,6 +558,12 @@ class Controller:
         )
         self.store.finish_execution(execution.execution_id, {"exit_reason": "recovered"})
         self.store.attach_report(execution.execution_id, report)
+        self._mark_command_terminal_with_report(
+            execution.command_id,
+            report=report,
+            status="failed",
+            decision_reason="stale_running_lock",
+        )
         self.store.clear_lock(expected_execution_id=execution.execution_id)
 
     def _interrupt_active_if_needed(self, *, for_handoff: bool) -> dict[str, Any]:
@@ -559,7 +613,21 @@ class Controller:
             )
         )
         self.store.finish_execution(execution.execution_id, outcome_dict)
-        self.store.attach_report(execution.execution_id, report)
+        delivery_target = self._current_inline_delivery_target()
+        self.store.attach_report(
+            execution.execution_id,
+            report,
+            delivery_status="inline_pending" if delivery_target else None,
+            delivery_to=delivery_target[0] if delivery_target else None,
+            delivery_request_id=delivery_target[1] if delivery_target else None,
+            delivery_subject=delivery_target[2] if delivery_target else None,
+        )
+        self._mark_command_terminal_with_report(
+            execution.command_id,
+            report=report,
+            status="failed",
+            decision_reason=outcome_dict["exit_reason"],
+        )
         if not for_handoff:
             self.store.clear_lock(expected_execution_id=execution.execution_id)
         return {"execution_id": execution.execution_id, "final_report": report}
@@ -571,6 +639,10 @@ class Controller:
         command: _ParsedCommand,
         ownership_mode: str,
         update_current: bool,
+        handoff_from_execution_id: str | None,
+        delete_session_on_claim_failure: bool,
+        delete_task_name_on_claim_failure: str | None,
+        adopt_task_cwd_on_success: bool,
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
         context_paths = self._prepare_bootstrap_artifacts(
@@ -585,8 +657,14 @@ class Controller:
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
-        if ownership_mode == "standard":
-            self.store.transfer_lock_to(execution.execution_id, lock_state="running")
+        self._claim_execution_lock(
+            execution_id=execution.execution_id,
+            session_id=session.session_id,
+            ownership_mode=ownership_mode,
+            handoff_from_execution_id=handoff_from_execution_id,
+            delete_session_on_claim_failure=delete_session_on_claim_failure,
+            delete_task_name_on_claim_failure=delete_task_name_on_claim_failure,
+        )
 
         try:
             started = self.runner.start(
@@ -628,6 +706,8 @@ class Controller:
             started=started,
             update_current=update_current,
         )
+        if adopt_task_cwd_on_success:
+            self.store.update_task_cwd(task_name, session.cwd)
         return {
             "status": "started",
             "execution_id": execution.execution_id,
@@ -641,6 +721,10 @@ class Controller:
         command: _ParsedCommand,
         update_current: bool,
         ownership_mode: str,
+        handoff_from_execution_id: str | None,
+        delete_session_on_claim_failure: bool,
+        delete_task_name_on_claim_failure: str | None,
+        adopt_task_cwd_on_success: bool,
     ) -> dict[str, Any]:
         task_name, _ = self._task_name_and_cwd_for_session(session)
         context_paths = self._prepare_bootstrap_artifacts(
@@ -655,8 +739,14 @@ class Controller:
         )
         output_path = self._output_path_for_execution(session.session_id, execution.execution_id)
         self._set_execution_last_message_path(execution.execution_id, output_path)
-        if ownership_mode == "standard":
-            self.store.transfer_lock_to(execution.execution_id, lock_state="running")
+        self._claim_execution_lock(
+            execution_id=execution.execution_id,
+            session_id=session.session_id,
+            ownership_mode=ownership_mode,
+            handoff_from_execution_id=handoff_from_execution_id,
+            delete_session_on_claim_failure=delete_session_on_claim_failure,
+            delete_task_name_on_claim_failure=delete_task_name_on_claim_failure,
+        )
 
         try:
             started = self.runner.resume(
@@ -700,6 +790,8 @@ class Controller:
                 getattr(session, "codex_thread_id", "") or getattr(session, "session_id", "")
             ),
         )
+        if adopt_task_cwd_on_success:
+            self.store.update_task_cwd(task_name, session.cwd)
         return {
             "status": "resumed",
             "execution_id": execution.execution_id,
@@ -902,6 +994,88 @@ class Controller:
         except Exception:
             return False
         return getattr(outcome, "exit_reason", "lost") != "lost"
+
+    def _mark_command_terminal_with_report(
+        self,
+        command_id: str,
+        *,
+        report: dict[str, Any],
+        status: str,
+        decision_reason: str = "",
+    ) -> None:
+        command = self.store.get_command(command_id)
+        if command.status in TERMINAL_COMMAND_STATUSES:
+            return
+        self.store.mark_command_finished(
+            command_id,
+            status=status,
+            result_summary={"status": status, "final_report": report},
+            decision_reason=decision_reason,
+        )
+
+    def _claim_execution_lock(
+        self,
+        *,
+        execution_id: str,
+        session_id: str,
+        ownership_mode: str,
+        handoff_from_execution_id: str | None,
+        delete_session_on_claim_failure: bool,
+        delete_task_name_on_claim_failure: str | None,
+    ) -> None:
+        if ownership_mode == "standard":
+            claimed = self.store.transfer_lock_to(
+                execution_id,
+                lock_state="running",
+                expected_lock_state="idle",
+                expected_previous_execution_id=None,
+            )
+            if claimed:
+                return
+            self.store.delete_execution(execution_id)
+            if delete_session_on_claim_failure:
+                self.store.delete_session(session_id)
+            if delete_task_name_on_claim_failure:
+                self.store.delete_task_if_unused(delete_task_name_on_claim_failure)
+            self._finalize_transient_command_failure("rejected", "busy")
+            raise ControllerBusyError("busy")
+        if ownership_mode == "handoff":
+            claimed = self.store.transfer_lock_to(
+                execution_id,
+                lock_state="running",
+                expected_lock_state="handoff",
+                expected_previous_execution_id=handoff_from_execution_id,
+            )
+            if claimed:
+                return
+            self.store.delete_execution(execution_id)
+            if delete_session_on_claim_failure:
+                self.store.delete_session(session_id)
+            if delete_task_name_on_claim_failure:
+                self.store.delete_task_if_unused(delete_task_name_on_claim_failure)
+            self._finalize_transient_command_failure("failed", "recovery_required")
+            raise RuntimeError("recovery_required")
+        raise RuntimeError(f"unknown ownership mode: {ownership_mode}")
+
+    def _finalize_transient_command_failure(self, status: str, error: str) -> None:
+        if self._active_command_id is not None:
+            return
+        if not self._transient_command_id:
+            return
+        command = self.store.get_command(self._transient_command_id)
+        if command.status in TERMINAL_COMMAND_STATUSES:
+            return
+        self.store.mark_command_finished(
+            command.command_id,
+            status=status,
+            result_summary={"status": status, "error": error},
+            decision_reason=error,
+        )
+
+    def _current_inline_delivery_target(self) -> tuple[str, str, str] | None:
+        if self._active_command_id is None:
+            return None
+        return self._inline_delivery_targets.get(self._active_command_id)
 
     def _task_name_and_cwd_for_session(self, session: Session) -> tuple[str, str]:
         with self.store._connect() as conn:  # type: ignore[attr-defined]

@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS executions (
     report_status TEXT,
     report_payload_json TEXT,
     report_attached_at TEXT,
+    report_delivery_status TEXT,
+    report_delivery_updated_at TEXT,
+    report_delivery_to TEXT,
+    report_delivery_request_id TEXT,
+    report_delivery_subject TEXT,
     last_event_at TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT
